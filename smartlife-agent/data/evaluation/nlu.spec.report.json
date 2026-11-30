@@ -1,7 +1,7 @@
 {
   "summary": {
-    "cases": 42,
-    "matched": 42,
+    "cases": 49,
+    "matched": 49,
     "mismatched": 0,
     "accuracy": 1.0
   },
@@ -445,10 +445,10 @@
     },
     {
       "id": "service-single-word",
-      "message": "我的快递到哪了",
+      "message": "客服在吗",
       "ok": true,
       "diff": {},
-      "note": "单个客服词证据不够，交小模型",
+      "note": "单个弱客服词（客服 1.0）证据不够，交小模型",
       "predicted": {
         "intent": null,
         "intents": [],
@@ -468,15 +468,13 @@
       "message": "准备去露营三天，帮我列一份装备清单",
       "ok": true,
       "diff": {},
-      "note": "",
+      "note": "装备清单由 is_gear_request 决定进 trip_gear；意图证据只有场景词+时长，交小模型",
       "predicted": {
-        "intent": "travel",
-        "intents": [
-          "travel"
-        ],
-        "route": "plan_and_execute",
+        "intent": null,
+        "intents": [],
+        "route": null,
         "gear": true,
-        "destination": "准备去",
+        "destination": "",
         "days": 3,
         "people": null,
         "budget": null,
@@ -490,13 +488,11 @@
       "message": "出差三天带什么",
       "ok": true,
       "diff": {},
-      "note": "",
+      "note": "同上：场景词+时长，但关键词层不再单独定案",
       "predicted": {
-        "intent": "travel",
-        "intents": [
-          "travel"
-        ],
-        "route": "react",
+        "intent": null,
+        "intents": [],
+        "route": null,
         "gear": true,
         "destination": "",
         "days": 3,
@@ -906,6 +902,152 @@
         "days": null,
         "people": null,
         "budget": 3000.0,
+        "start_date": null,
+        "lodging": "",
+        "with_kids": false
+      }
+    },
+    {
+      "id": "service-express-tracking",
+      "message": "我的快递到哪了",
+      "ok": true,
+      "diff": {},
+      "note": "快递 + 到哪了 = 1.6，够两个证据",
+      "predicted": {
+        "intent": "customer_service",
+        "intents": [
+          "customer_service"
+        ],
+        "route": "react",
+        "gear": false,
+        "destination": "",
+        "days": null,
+        "people": null,
+        "budget": null,
+        "start_date": null,
+        "lodging": "",
+        "with_kids": false
+      }
+    },
+    {
+      "id": "adversarial-ship-to",
+      "message": "上海寄到广州的订单",
+      "ok": true,
+      "diff": {},
+      "note": "物流动词+地名，旧实现判成 travel（'到'被当成出行语境）",
+      "predicted": {
+        "intent": null,
+        "intents": [],
+        "route": null,
+        "gear": false,
+        "destination": "广州",
+        "days": null,
+        "people": null,
+        "budget": null,
+        "start_date": null,
+        "lodging": "",
+        "with_kids": false
+      }
+    },
+    {
+      "id": "adversarial-deliver-to",
+      "message": "这家店能送到汕头吗",
+      "ok": true,
+      "diff": {},
+      "note": "同义物流动词，不能靠补词表一个个追",
+      "predicted": {
+        "intent": null,
+        "intents": [],
+        "route": null,
+        "gear": false,
+        "destination": "汕头",
+        "days": null,
+        "people": null,
+        "budget": null,
+        "start_date": null,
+        "lodging": "",
+        "with_kids": false
+      }
+    },
+    {
+      "id": "adversarial-refund-to",
+      "message": "帮我把上海那单退到广州",
+      "ok": true,
+      "diff": {},
+      "note": "售后+两个地名，旧实现判成 travel",
+      "predicted": {
+        "intent": null,
+        "intents": [],
+        "route": null,
+        "gear": false,
+        "destination": "广州",
+        "days": null,
+        "people": null,
+        "budget": null,
+        "start_date": null,
+        "lodging": "",
+        "with_kids": false
+      }
+    },
+    {
+      "id": "travel-structure-depart",
+      "message": "杭州出发",
+      "ok": true,
+      "diff": {},
+      "note": "地名+出发结构，强证据，可直接定案",
+      "predicted": {
+        "intent": "travel",
+        "intents": [
+          "travel"
+        ],
+        "route": "react",
+        "gear": false,
+        "destination": "杭州",
+        "days": null,
+        "people": null,
+        "budget": null,
+        "start_date": null,
+        "lodging": "",
+        "with_kids": false
+      }
+    },
+    {
+      "id": "travel-structure-flight",
+      "message": "上海到广州的机票多少钱",
+      "ok": true,
+      "diff": {},
+      "note": "强旅游词（机票）不要求出行结构",
+      "predicted": {
+        "intent": "travel",
+        "intents": [
+          "travel"
+        ],
+        "route": "react",
+        "gear": false,
+        "destination": "广州",
+        "days": null,
+        "people": null,
+        "budget": null,
+        "start_date": null,
+        "lodging": "",
+        "with_kids": false
+      }
+    },
+    {
+      "id": "travel-place-only",
+      "message": "杭州怎么样",
+      "ok": true,
+      "diff": {},
+      "note": "只有地名，不给结论",
+      "predicted": {
+        "intent": null,
+        "intents": [],
+        "route": null,
+        "gear": false,
+        "destination": "杭州",
+        "days": null,
+        "people": null,
+        "budget": null,
         "start_date": null,
         "lodging": "",
         "with_kids": false

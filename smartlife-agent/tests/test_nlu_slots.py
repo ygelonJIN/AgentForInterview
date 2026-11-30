@@ -290,3 +290,11 @@ def test_parse_transport_covers_all_modes(text, expected):
     from app.nlu.slots import parse_transport
 
     assert parse_transport(text) == expected
+
+
+def test_parse_budget_handles_comma_thousands_without_unit():
+    from app.nlu.slots import parse_budget
+
+    assert parse_budget("广州玩一周预算5,000，我要买一套燕尾服。") == 5000.0
+    assert parse_budget("5,000预算去广州") == 5000.0
+    assert parse_budget("预算12,500左右") == 12500.0

@@ -177,3 +177,124 @@ def test_undecided_and_mixed_transport_are_not_estimated():
     amount, notes = intercity_estimate(_facts(transport="mixed"))
     assert amount == 0.0
     assert any("混合" in note for note in notes)
+
+
+def test_from_plan_output_does_not_double_charge_two_person_hotel_lodging():
+    """2 人住酒店每晚 300：_from_plan_output 不应按人头预填 600，应交由 apply_estimates 按 1 间 × (days-1) 晚算。"""
+    from app.trip_gear.service import TripGearService, _PlanOutput
+
+    facts = _facts(destination="北京", cities=[], days=5, people=2, budget=4000, transport="train", lodging="hotel", lodging_budget=300.0)
+    output = _PlanOutput.model_validate({
+        "days": [
+            {"day": i + 1, "city": "北京", "items": [
+                {"time": "09:00", "activity": "游览", "duration_min": 60, "cost": 50},
+            ]}
+            for i in range(5)
+        ],
+        "gear": [],
+    })
+    itinerary, _ = TripGearService._from_plan_output(facts, output)
+    assert itinerary is not None
+    applied = apply_estimates(itinerary, facts, trust_items=True)
+    assert [day.lodging_cost for day in applied.days] == [300.0, 300.0, 300.0, 300.0, 0.0]
+
+
+def test_plan_passes_ground_cap_even_when_trip_cap_is_none(monkeypatch):
+    """travel 模式下没有 budget_split（trip_cap=None），也必须给模型传地面可花上限。"""
+    import asyncio
+    from types import SimpleNamespace
+    from app.trip_gear.service import TripGearService
+
+    captured = {}
+
+    class _FakeLLM:
+        async def ainvoke(self, messages):
+            captured["human"] = messages[-1].content
+            return SimpleNamespace(content='{"days": [{"day": 1, "city": "北京", "items": [{"time": "09:00", "activity": "故宫", "duration_min": 120, "cost": 40}]}], "gear": []}')
+
+    svc = TripGearService.__new__(TripGearService)
+    svc.llm = _FakeLLM()
+    monkeypatch.setattr(svc, "_plan_messages", lambda facts_text: [SimpleNamespace(content=facts_text)])
+    facts = _facts(destination="北京", cities=[], days=5, people=2, budget=4000, transport="train", lodging="hotel", lodging_budget=300.0, trip_cap=None)
+    asyncio.run(svc._plan(facts, []))
+    assert "行程预算上限：4000 元" in captured["human"]
+    assert "地面可花上限：" in captured["human"]
+
+
+def test_remaining_budget_respects_actual_itinerary_cost():
+    """行程已花超 trip_cap 时，装备可用额度不能再按 gear_cap 硬花，必须受总预算剩余限制。"""
+    from app.graphs.subgraphs.trip_gear import _remaining_budget
+
+    facts = _facts(budget=5000, budget_scope="all_in", trip_cap=2000, gear_cap=3000)
+    # 行程花了 4290，总预算 5000，即使 gear_cap=3000 也只能再花 710
+    itinerary2 = Itinerary(
+        destination="广州",
+        days=[DayPlan(day=1, items=[ItineraryItem(time="09:00", activity="活动", cost=4290)])],
+    )
+    assert _remaining_budget(facts, itinerary2) == pytest.approx(710.0)
+
+    # 行程花了 3400，总预算 5000，gear_cap=3000 时最多花 1600（总计不超 5000）
+    itinerary3 = Itinerary(
+        destination="广州",
+        days=[DayPlan(day=1, items=[ItineraryItem(time="09:00", activity="活动", cost=3400)])],
+    )
+    assert _remaining_budget(facts, itinerary3) == pytest.approx(1600.0)
+
+
+def test_enforce_trip_budget_cap_trims_non_transport_paid_items():
+    """估算补齐后若超出 trip_cap，自动裁掉非交通收费地面项目。"""
+    from app.graphs.subgraphs.trip_gear import _enforce_trip_budget_cap
+
+    facts = _facts(origin="上海", destination="广州", cities=[], days=3, people=1, budget=5000, trip_cap=2000, transport="flight", lodging="hotel", lodging_budget=300)
+    itinerary = Itinerary(
+        destination="广州",
+        days=[
+            DayPlan(day=1, lodging_cost=300, items=[
+                ItineraryItem(time="08:00", activity="机票 上海→广州", cost=800),
+                ItineraryItem(time="14:00", activity="收费景区", cost=500),
+            ]),
+            DayPlan(day=2, lodging_cost=300, items=[
+                ItineraryItem(time="10:00", activity="游乐场", cost=400),
+                ItineraryItem(time="14:00", activity="免费公园", cost=0),
+            ]),
+            DayPlan(day=3, lodging_cost=0, items=[
+                ItineraryItem(time="18:00", activity="机票 广州→上海", cost=800),
+            ]),
+        ],
+    )
+    capped = _enforce_trip_budget_cap(itinerary, facts)
+    # 机票(1600) + 住宿(600) = 2200 > 2000，所有可裁收费地面项(500, 400)都被裁掉，交通与免费项保留
+    remaining_activities = [item.activity for day in capped.days for item in day.items]
+    assert "机票 上海→广州" in remaining_activities
+    assert "机票 广州→上海" in remaining_activities
+    assert "免费公园" in remaining_activities
+    assert "收费景区" not in remaining_activities
+    assert "游乐场" not in remaining_activities
+
+
+def test_enforce_day_time_cap_trims_overflow_preserving_transport():
+    """长途返程航班导致单日超 840 分钟时，裁掉可调整地面活动，保留航班与三餐。"""
+    from app.graphs.subgraphs.trip_gear import _enforce_day_time_cap
+    from app.trip_gear.itinerary import DAY_WINDOW_MIN
+
+    facts = _facts(destination="纽约", cities=[], days=2, people=1, transport="flight")
+    itinerary = Itinerary(
+        destination="纽约",
+        days=[
+            DayPlan(day=2, items=[
+                ItineraryItem(time="08:00", activity="酒店内早餐", duration_min=30, cost=40),
+                ItineraryItem(time="08:45", activity="商场逛街", duration_min=180, cost=0),
+                ItineraryItem(time="12:15", activity="午餐", duration_min=60, cost=120),
+                ItineraryItem(time="13:30", activity="中央公园散步", duration_min=75, cost=0),
+                ItineraryItem(time="15:00", activity="地铁去机场", duration_min=150, cost=160),
+                ItineraryItem(time="18:00", activity="机票 纽约→上海", duration_min=480, cost=800),
+            ]),
+        ],
+    )
+    trimmed = _enforce_day_time_cap(itinerary, facts)
+    total_min = sum(item.duration_min for item in trimmed.days[0].items)
+    activities = [item.activity for item in trimmed.days[0].items]
+    assert total_min <= DAY_WINDOW_MIN
+    assert "机票 纽约→上海" in activities
+    assert "地铁去机场" in activities
+    assert "酒店内早餐" in activities

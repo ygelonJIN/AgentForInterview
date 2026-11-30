@@ -166,6 +166,12 @@ def _wants_gear(message: str) -> bool:
     return any(term in text for term in _GEAR_SCENE_HINTS)
 
 
+def _has_purchase_target(message: str) -> bool:
+    from app.nlu.purchase import has_purchase_target
+
+    return has_purchase_target(message)
+
+
 def _route_target(state: TurnState) -> str:
     """条件边：把分类结果翻译成下一个节点名。
 
@@ -183,6 +189,15 @@ def _route_target(state: TurnState) -> str:
     message = str(state.get("user_message") or "")
 
     if _is_gear_plan(classification) or _wants_gear(message):
+        return "trip_gear"
+    # 多天行程 + 句式里点名要买东西（"去广州玩5天，想要一件黑色毛衣"）：
+    # 不管分类器有没有把 shopping 放进 intents，都必须走带装备段的 trip_gear，
+    # 否则点名的商品在 travel 里根本没有落脚的地方，面板只会写"装备 0 项"。
+    if (
+        (intent == "travel" or "travel" in intents)
+        and route_name == "plan_and_execute"
+        and _has_purchase_target(message)
+    ):
         return "trip_gear"
     # 购物 + 旅行同时就绪：要排行程就由 trip_gear 一次算完（它本来就含商品检索）；
     # 旅行那半只是顺口一问（"顺便问下三亚天气"）时按主意图走，不强行拉成行程。

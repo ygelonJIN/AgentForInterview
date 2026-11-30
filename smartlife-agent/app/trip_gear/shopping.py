@@ -114,7 +114,18 @@ class GearShopper:
         # 用户点名的先保住：额度不够时先砍可选装备，不能把"女生要的一套衣服"
         # 从清单末尾静默删掉。真装不下时留在清单里标"额度不足"，交给 verify。
         protected = {item.name for item in pending if item.user_requested}
-        total_floor = sum(floor_by_name[name] or 0.0 for name in floor_by_name)
+        # 若某个点名商品本身最低价就已超过全部剩余额度（不可能买到），不要让它的底线占着额度把其余可买装备全挤掉。
+        unaffordable_protected = {
+            name for name in protected
+            if remaining_budget is not None
+            and floor_by_name.get(name) is not None
+            and float(floor_by_name[name]) > remaining_budget + 1e-6
+        }
+        total_floor = sum(
+            floor_by_name[name] or 0.0
+            for name in floor_by_name
+            if name not in unaffordable_protected
+        )
         while (
             remaining_budget is not None
             and keep
@@ -141,7 +152,8 @@ class GearShopper:
                 item.reason = (item.reason + "；预算不足，已按额度省略").strip("；")
                 kept.append(item)
                 continue
-            reserve -= floor_by_name.get(item.name) or 0.0
+            if item.name not in unaffordable_protected:
+                reserve -= floor_by_name.get(item.name) or 0.0
             cap = None if remaining_budget is None else remaining_budget - reserve
             product, reason = self._select(
                 item, remaining_budget if cap is None else max(0.0, cap)
@@ -164,7 +176,13 @@ class GearShopper:
                     item.status = "skipped"
                     item.reason = (item.reason + "；预算不足，已按额度省略").strip("；")
                 kept.append(item)
-            # reason == "no_match"：库里没有，直接不进清单
+            elif item.user_requested:
+                # 用户点名的东西即使库里暂时没有，也不能静默删掉：留在清单里并标明未匹配，
+                # 否则用户明明说"我要买黑色毛衣"，结果清单里连提都不提。
+                item.status = "need_buy"
+                item.reason = (item.reason + "；商品库暂未匹配").strip("；")
+                kept.append(item)
+            # 规则推导出的非点名件 reason == "no_match"：库里没有，直接不进清单
         gear[:] = kept
         return products
 

@@ -57,68 +57,64 @@ def derive_gear(
             return
         items[name] = GearItem(name=name, qty=qty, reason=reason)
 
-    # 用户点名的衣服优先于从场景反推：名字用商品库里的类目"女装"，
-    # 检索会把连衣裙/半裙/上衣都作为候选，由选品模型按场景挑。
+    # 用户点名的衣服优先于从场景反推：
+    # - 裙装 / 女性穿搭映射成商品库类目"女装"（检索连衣裙/半裙/上衣）；
+    # - "男装/男款"映射到商品库类目"男装"；
+    # - 其余开放集点名商品（如"黑色毛衣""中山装""唐装"）保留原名进清单。
+    from app.nlu.purchase import extract_purchase_targets
+
     for wanted in facts.purchase_items or []:
-        if not any(word in wanted for word in ("衣服", "穿搭", "连衣裙", "裙子", "半裙", "女装")):
+        if "男装" in wanted or "男款" in wanted:
+            add("男装", 1, f"用户点名：{wanted}")
+            items["男装"].user_requested = True
             continue
-        add("女装", 1, f"用户点名：{wanted}")
-        items["女装"].user_requested = True
+        if "裙" in wanted or any(word in wanted for word in ("衣服", "穿搭", "女装")):
+            add("女装", 1, f"用户点名：{wanted}")
+            items["女装"].user_requested = True
+            continue
+        targets = extract_purchase_targets(wanted)
+        for target in targets:
+            add(target.name, 1, f"用户点名：{wanted}")
+            items[target.name].user_requested = True
 
     people = facts.effective_people
     if facts.is_camping:
-        add("帐篷", math.ceil(people / 2), f"露营过夜，{people} 人")
-        add("睡袋", people, "露营过夜")
-        add("防潮垫", people, "露营过夜")
-        add("头灯", people, "营地夜间照明")
+        add("帐篷", math.ceil(people / 2), f"规则（露营过夜，{people} 人）")
+        add("睡袋", people, "规则（露营过夜）")
+        add("防潮垫", people, "规则（露营过夜）")
+        add("头灯", people, "规则（露营夜间照明）")
 
-    if facts.min_temp_c is not None and facts.min_temp_c <= _COLD_THRESHOLD:
-        add("羽绒服", 1, f"夜间最低 {facts.min_temp_c:.0f}℃")
-        if "睡袋" in items:
-            items["睡袋"].reason = (
-                f"露营过夜，夜间 {facts.min_temp_c:.0f}℃，"
-                f"温标 ≤ {facts.min_temp_c - 5:.0f}℃"
-            )
-
-    if facts.rain_probability is not None and facts.rain_probability >= 40:
-        add("雨伞", 1, f"降水概率 {facts.rain_probability:.0f}%")
-        add("登山鞋", 1, f"降水概率 {facts.rain_probability:.0f}%")
-
-    uv_high = facts.uv_index_max is not None and facts.uv_index_max >= 6
-    if (facts.min_temp_c is not None and facts.min_temp_c >= 26) or uv_high or any(
-        word in text for word in _WATER_WORDS
-    ):
-        reason = f"紫外线峰值 {facts.uv_index_max:g}" if uv_high else "户外日晒"
-        add("防晒霜", 1, reason)
-        add("帽子", 1, reason)
-        add("墨镜", 1, reason)
+    # 取消“低于多少度就必加羽绒服 / 降水必加登山鞋 / 天数必加 T恤”等硬塞穿衣规则；
+    # 穿衣与出行建议交由规划模型结合天气/场景自由判断并写明具体触发依据，避免强塞无关衣物。
+    if facts.is_camping and facts.min_temp_c is not None and facts.min_temp_c <= _COLD_THRESHOLD and "睡袋" in items:
+        items["睡袋"].reason = (
+            f"规则（露营过夜 + 天气最低 {facts.min_temp_c:.0f}℃，温标 ≤ {facts.min_temp_c - 5:.0f}℃）"
+        )
 
     if any(word in text for word in _WATER_WORDS):
-        add("泳衣", 1, "水上活动")
-        add("速干衣", 1, "水上活动")
-        add("防水袋", 1, "水上活动")
+        add("泳衣", 1, "规则（行程含水上活动）")
+        add("速干衣", 1, "规则（行程含水上活动）")
+        add("防水袋", 1, "规则（行程含水上活动）")
+        add("防晒霜", 1, "规则（行程含水上活动）")
+        add("帽子", 1, "规则（行程含水上活动）")
+        add("墨镜", 1, "规则（行程含水上活动）")
 
     if any(word in text for word in _FORMAL_WORDS):
-        add("西装", 1, "行程含正式场合")
-        add("皮鞋", 1, "行程含正式场合")
-
-    if (facts.days or 0) >= 3:
-        add("T恤", max(1, int(facts.days) - 1), f"{facts.days} 天行程，按天数−1 准备")
-        add("洗衣袋", 1, "长途换洗")
+        add("西装", 1, "规则（行程含正式场合）")
+        add("皮鞋", 1, "规则（行程含正式场合）")
 
     if facts.aqi_max is not None and facts.aqi_max >= 150:
-        add("口罩", 1, f"空气质量 AQI {facts.aqi_max:.0f}")
+        add("口罩", 1, f"规则（空气质量 AQI {facts.aqi_max:.0f}）")
 
     if facts.with_kids:
-        add("儿童", 1, "同行有儿童")
-        add("湿巾", 1, "同行有儿童")
+        add("湿巾", 1, "规则（同行有儿童）")
 
     if facts.transport == "flight":
-        add("液体分装瓶", 1, "乘机随身液体限制")
+        add("液体分装瓶", 1, "规则（乘机随身液体限制）")
 
     if any(word in text for word in _HIKE_WORDS):
-        add("登山鞋", 1, "徒步/登山")
-        add("背包", 1, "徒步/登山")
+        add("登山鞋", 1, "规则（行程含徒步/登山）")
+        add("背包", 1, "规则（行程含徒步/登山）")
 
     return list(items.values())
 

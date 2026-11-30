@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-25T13:34:25",
+  "generated_at": "2026-11-30T10:04:51",
   "scenarios_file": "data/evaluation/trip_gear.hard.jsonl",
   "metric_definitions": {
     "V_actual": "独立检查器认定的硬约束违反条数（每个约束家族最多 1 条）",

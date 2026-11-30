@@ -14,7 +14,7 @@ import re
 from datetime import date
 from typing import Iterable, List, Optional, Tuple
 
-from app.nlu import lexicon
+from app.nlu import lexicon, purchase
 from app.nlu.slots import extract_slots
 from app.nlu.transport import transport_label
 from app.services.task_models import SharedConstraints
@@ -42,13 +42,24 @@ def _vague_city_request(text: str) -> bool:
 
 
 def parse_purchase_items(text: str) -> List[str]:
-    """抽出用户点名要买的衣服，保留原话片段。
+    """抽出用户点名要买的服饰/商品，保留原话片段（支持多件）。
 
-    规则只认"女性 + 衣服"或明确的裙装；不把"男生买衣服"猜成女装。
-    返回的是原话里的一个短句（最多 24 字），后面既当约束也当装备理由。
+    先走 ``app.nlu.purchase.extract_purchase_targets``（开放集句式），
+    再兜底"女性 + 一套衣服/穿搭"这种不带具体品类的说法（不把"男生买衣服"猜成女装）。
     """
     raw = str(text or "")
-    if not raw or not any(word in raw for word in _OUTFIT_WORDS):
+    if not raw:
+        return []
+    targets = purchase.extract_purchase_targets(raw)
+    if targets:
+        results: List[str] = []
+        for target in targets:
+            clause = target.clause.strip(" ，。；;\t") or target.name
+            if clause not in results:
+                results.append(clause)
+        return results
+
+    if not any(word in raw for word in _OUTFIT_WORDS):
         return []
     female = any(word in raw for word in _FEMALE_WORDS) or "女装" in raw
     explicit_dress = any(word in raw for word in _DRESS_WORDS)

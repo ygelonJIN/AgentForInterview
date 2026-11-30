@@ -243,7 +243,18 @@ def _keyword_evidence(message: str) -> Optional[Dict[str, Any]]:
     scores = {key: float(value) for key, value in candidates.items()}
     strong = [name for name in candidates if name in signal.strong_intents]
     picked = strong or list(candidates)
-    strength = "strong" if strong else "weak"
+    # 句中出现了明确的买/选购/入手动作（或非景点攻略类的"推荐"），但词表没命中任何品类词：
+    # 不能凭另一侧的强信号直接短路，交小模型复核是否属于复合意图。
+    recommend_product = (
+        "推荐" in signal.shopping_actions
+        and not any(word in message for word in ("景点", "路线", "攻略", "酒店", "民宿", "餐厅", "美食"))
+    )
+    unfulfilled_shopping = not signal.shopping_ready and (
+        any(action in {"买", "购", "购买", "下单", "选购", "比价"} for action in signal.shopping_actions)
+        or any(verb in message for verb in ("入手", "添置", "置办"))
+        or recommend_product
+    )
+    strength = "strong" if (strong and not unfulfilled_shopping) else "weak"
 
     # 明确的复合意图：两类都是强证据时保留两个，只有 shopping+travel 并行。
     if len(picked) >= 2:

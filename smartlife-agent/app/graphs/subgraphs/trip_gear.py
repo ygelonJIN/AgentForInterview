@@ -650,6 +650,61 @@ async def derive(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[st
     }
 
 
+def _enforce_trip_budget_cap(itinerary: Itinerary, facts: TripFacts) -> Itinerary:
+    """估算补齐后若行程仍超上限，优先裁掉非交通、非已订的收费地面项目。"""
+    cap_raw = facts.trip_cap if facts.trip_cap is not None else facts.budget
+    if cap_raw is None:
+        return itinerary
+    cap = float(cap_raw)
+    if total_cost(itinerary) <= cap + 1e-6:
+        return itinerary
+
+    from app.trip_gear.repair import _booked_activities, _is_transport_item
+
+    booked = _booked_activities(facts)
+    while total_cost(itinerary) > cap + 1e-6:
+        reducible = [
+            (day, item)
+            for day in itinerary.days
+            if len(day.items) > 1
+            for item in day.items
+            if float(item.cost or 0) > 0
+            and not _is_transport_item(item)
+            and not any(title in str(item.activity or "") for title in booked)
+        ]
+        if not reducible:
+            break
+        day, item = max(reducible, key=lambda pair: float(pair[1].cost or 0))
+        day.items.remove(item)
+    return itinerary
+
+
+def _enforce_day_time_cap(itinerary: Itinerary, facts: TripFacts) -> Itinerary:
+    """单日总时长超过 DAY_WINDOW_MIN（如返程长途航班 + 过多活动）时，裁掉可调整的地面活动。"""
+    from app.trip_gear.itinerary import DAY_WINDOW_MIN
+    from app.trip_gear.repair import _booked_activities, _is_transport_item
+
+    booked = _booked_activities(facts)
+    meal_hints = ("早餐", "早茶", "午餐", "晚餐", "夜宵")
+    for day in itinerary.days:
+        while sum(max(0, int(item.duration_min or 0)) for item in day.items) > DAY_WINDOW_MIN:
+            reducible = [
+                item for item in day.items
+                if not _is_transport_item(item)
+                and not any(title in str(item.activity or "") for title in booked)
+            ]
+            if not reducible:
+                break
+            non_meals = [
+                item for item in reducible
+                if not any(hint in str(item.activity or "") for hint in meal_hints)
+            ]
+            pool = non_meals or reducible
+            victim = max(pool, key=lambda item: int(item.duration_min or 0))
+            day.items.remove(victim)
+    return itinerary
+
+
 async def plan(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str, Any]:
     facts = TripFacts.model_validate(state["facts"])
     constraints = [Constraint.model_validate(item) for item in state["constraints"]]
@@ -696,6 +751,8 @@ async def plan(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str,
     await _progress(state, runtime, "plan", "正在估算住宿与城际交通，并摊进总预算")
     # 模型排的行程里，票价和住宿它自己估：只补空的、不叠加重复的
     itinerary = apply_estimates(itinerary, facts, trust_items=model_itinerary)
+    itinerary = _enforce_trip_budget_cap(itinerary, facts)
+    itinerary = _enforce_day_time_cap(itinerary, facts)
     # travel 不推导装备，"7 条装备建议"这种话在那边是假的。
     lodging_total = sum(float(day.lodging_cost or 0) for day in itinerary.days)
     intercity_total = float(itinerary.intercity_cost or 0)
@@ -809,6 +866,12 @@ def _remaining_budget(facts: TripFacts, itinerary: Itinerary) -> Optional[float]
     if facts.budget_scope == "trip_only":
         return facts.gear_budget
     if facts.gear_cap is not None:
+        # all_in 口径下，只要行程还没把总预算花穿，装备可用上限就不能超过“总预算 - 行程已花”，
+        # 否则行程 + 装备必超总预算；若行程本身已超总预算（如机票+住宿已超），仍按 gear_cap
+        # 让用户点名商品参与匹配与时效/缺口披露。
+        leftover = float(facts.budget) - total_cost(itinerary)
+        if leftover > 0:
+            return min(float(facts.gear_cap), leftover)
         return float(facts.gear_cap)
     return max(0.0, float(facts.budget) - total_cost(itinerary))
 
@@ -1232,6 +1295,8 @@ def _apply_budget_cut(text: str, state: Dict[str, Any], facts: TripFacts) -> Opt
         if len(itinerary.days) <= 1:
             return None
         itinerary.days.pop()
+        # 新的最后一天是返程日，不再计入住宿费
+        itinerary.days[-1].lodging_cost = 0.0
         facts.days = len(itinerary.days)
         return {"itinerary": itinerary.model_dump(), "cut": "day"}
 

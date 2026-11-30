@@ -13,7 +13,7 @@ from app.nlu import lexicon, signals
 
 
 def _has_purchase_action(text: str) -> bool:
-    return any(verb in text for verb in lexicon.PURCHASE_VERBS)
+    return signals.has_purchase_verb(text)
 
 
 def _has_travel_context(text: str) -> bool:

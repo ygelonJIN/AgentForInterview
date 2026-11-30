@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Dict, Optional
 
-from app.nlu import lexicon
+from app.nlu import lexicon, purchase
 from app.nlu.numerals import cn_or_arabic, find_amounts
 
 _NUM = r"\d+|[零〇一二两三四五六七八九十百千]+"
@@ -124,16 +124,18 @@ _MIN_CUES = ("以上", "至少", "不低于", "起步")
 _GEAR_CUES = ("装备预算", "装备费用", "装备花费", "装备的钱", "装备钱", "装备另算", "装备单算", "装备单独算", "装备自己买")
 # 提示词在前的写法。原先漏了"一共/总共/合计"——它们就在 _TOTAL_CUES 里，
 # 却没有出现在这个正则里，于是"一共3000"抽不到预算。
+_ARABIC_NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
+
 _BARE_AMOUNT = re.compile(
     rf"(?:总预算|全部预算|整体预算|总花费|总花销|总开销|预算|"
     rf"一共|总共|合计|不超过|以内|最多|最高|低于|控制在)"
-    rf"\D{{0,4}}(?P<num>\d+(?:\.\d+)?)"
+    rf"\D{{0,4}}(?P<num>{_ARABIC_NUM})"
 )
 # 数字在前的口语倒装："3000 预算" / "3000 块预算"。中文口音里这比"预算3000"更常见。
 _BARE_BEFORE_BUDGET = re.compile(
-    r"(?P<num>\d+(?:\.\d+)?)\s*(?:元|块|块钱)?\s*(?:的)?\s*(?:总)?预算"
+    rf"(?P<num>{_ARABIC_NUM})\s*(?:元|块|块钱)?\s*(?:的)?\s*(?:总)?预算"
 )
-_BARE_AFTER = re.compile(r"(?P<num>\d+(?:\.\d+)?)\s*(?:元|块)?\s*(?:以内|以下|左右|上下)")
+_BARE_AFTER = re.compile(rf"(?P<num>{_ARABIC_NUM})\s*(?:元|块)?\s*(?:以内|以下|左右|上下)")
 # 中文数字要带上 万/亿：漏了它们，"预算一万"只会匹配到"一"（1 元），
 # "一万预算"干脆匹配不到。
 _CN_NUM = r"[零〇一二两三四五六七八九十百千万亿]+"
@@ -426,9 +428,10 @@ def parse_cities(text: str, origin: str = "") -> List[str]:
     会把上海也算进行程城市。
     """
     source = str(text or "")
+    masked = purchase.mask_purchase_targets(source)
     hits = []
     for place in lexicon.PLACES:
-        start = source.find(place)
+        start = masked.find(place)
         if start < 0:
             continue
         hits.append((start, -len(place), place))
@@ -654,7 +657,7 @@ def _budget_candidates(text: str):
             start, end = match.start("num"), match.end("num")
             if any(start >= item[1] and end <= item[2] for item in candidates):
                 continue
-            candidates.append((float(match.group("num")), start, end))
+            candidates.append((float(match.group("num").replace(",", "")), start, end))
     # 中文数字 + 预算词（"预算三千"）
     for pattern in (_BARE_CN, _CN_BEFORE_BUDGET):
         for match in pattern.finditer(source):
@@ -707,12 +710,12 @@ def parse_per_person_budget(text: str) -> Optional[float]:
     """人均预算：只认"人均/每人 + 金额"，不和人头数相乘（换算在外层做）。"""
     source = str(text or "")
     for cue in _PER_PERSON_CUES:
-        match = re.search(rf"{cue}[^0-9]{{0,4}}(\d+(?:\.\d+)?)", source)
+        match = re.search(rf"{cue}[^0-9]{{0,4}}(?P<num>{_ARABIC_NUM})", source)
         if match:
-            return float(match.group(1))
-        match = re.search(rf"(\d+(?:\.\d+)?)\s*(?:元|块)?\s*(?:左右)?{cue}", source)
+            return float(match.group("num").replace(",", ""))
+        match = re.search(rf"(?P<num>{_ARABIC_NUM})\s*(?:元|块)?\s*(?:左右)?{cue}", source)
         if match:
-            return float(match.group(1))
+            return float(match.group("num").replace(",", ""))
     return None
 
 
@@ -721,9 +724,9 @@ def parse_gear_budget(text: str) -> Optional[float]:
     for value, start, end in _budget_candidates(source):
         if _kind_of(source, start, end) == "gear":
             return value
-    match = re.search(rf"装备\s*(?:预算|费用|花费)?\s*(?:为|是|:|：)?\s*(?P<num>\d+(?:\.\d+)?)", source)
+    match = re.search(rf"装备\s*(?:预算|费用|花费)?\s*(?:为|是|:|：)?\s*(?P<num>{_ARABIC_NUM})", source)
     if match:
-        return float(match.group("num"))
+        return float(match.group("num").replace(",", ""))
     return None
 
 

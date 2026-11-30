@@ -28,7 +28,7 @@ from app.trip_gear.estimates import (
     intercity_estimate,
     lodging_estimate,
 )
-from app.trip_gear.itinerary import assign_cities, fallback_itinerary, lodging_cost_for
+from app.trip_gear.itinerary import assign_cities, fallback_itinerary
 from app.trip_gear.models import (
     Constraint,
     DayPlan,
@@ -138,10 +138,12 @@ class TripGearService:
 4b. **大交通由你估算，并写成当天的一条条目**：去程写在第 1 天、返程写在最后一天、换城市写在换城那天，activity 按实际方式写成"机票/高铁/大巴/轮渡 上海→杭州（2 人）"，cost 写这一趟合计的整数元（含所有人、按常识估价，宁略高不省略）；
 4c. **住宿不要写成条目**：系统会按用户给的每晚预算单独列一行，你写进条目就会重复计一遍；每晚预算在【事实】里，按它安排住宿档次即可；
 5. 天数必须与给定天数一致；
-6. 同时给出这次出行的装备建议（gear）：名称、数量、为什么带，覆盖衣物、鞋、洗护、药品、活动装备，不要列身份证/手机/充电器这类通用物品；
-7. 装备要贴合场景：海边度假要泳衣/防晒，露营要帐篷睡袋，寒冷要羽绒服；
-8. 装备只能从下面的商品库目录里选：目录没有的品类一律不写，写了也买不到；
-9. 命名尽量用目录示例里出现过的词（写"羽绒服"而不是"保暖层"，写"登山鞋"而不是"防水鞋"）；
+6. 同时给出这次出行的装备建议（gear）：名称、数量、为什么带——**克制推荐、不强塞全套**：
+   - 若【事实】里已有“点名购买”，围绕点名商品及强相关搭配/明确天气风险给少量建议（最多 1-3 件），**不要强行塞入日常换洗衣物（如速干短袖/速干长袖/速干长裤等）**；
+   - 若无点名购买，再结合天气、场景、常备药品与出行配件合理建议，不要列身份证/手机/充电器；
+7. 每条装备建议的 reason 必须写清**具体触发依据与来源**（例如“天气工具：第5天降水 91%，建议晴雨伞”“天气工具：最低 1℃，建议保暖外套”“行程：D3登山安排，建议防滑登山鞋”“用户点名：搭配西装的商务皮鞋”），严禁写空泛理由；
+8. 装备只能从下面的商品库目录里选（用户点名购买的商品除外）；目录没有的品类不要硬写；
+9. 命名尽量用目录示例里出现过的词（如“商务修身两件套西装”“超轻折叠晴雨两用伞”“出行常备感冒退热药盒”“全球通用多功能转换插头”）；
 10. 目录是动态的，以它为准，不要凭常识补充目录外的品类。
 
 {catalog}
@@ -166,9 +168,14 @@ class TripGearService:
         nights = max(0, int(facts.days or 0) - 1)
         intercity, _ = intercity_estimate(facts)
         lodging, _ = lodging_estimate(facts, nights)
+        effective_trip_cap = (
+            float(facts.trip_cap)
+            if facts.trip_cap is not None
+            else (float(facts.budget) if facts.budget is not None else None)
+        )
         ground_cap = None
-        if facts.trip_cap is not None:
-            ground_cap = max(0.0, float(facts.trip_cap) - intercity - lodging)
+        if effective_trip_cap is not None:
+            ground_cap = max(0.0, effective_trip_cap - intercity - lodging)
         facts_text = "\n".join(
             [
                 f"出发地：{facts.origin or '未指定'}",
@@ -180,7 +187,8 @@ class TripGearService:
                 f"（{'含装备' if facts.budget_scope == 'all_in' else '不含装备'}）",
                 *(
                     [f"行程预算上限：{facts.trip_cap:g} 元（装备另分 {facts.gear_cap:g} 元）"]
-                    if facts.trip_cap is not None else []
+                    if facts.trip_cap is not None
+                    else ([f"行程预算上限：{effective_trip_cap:g} 元"] if effective_trip_cap is not None else [])
                 ),
                 # 这两行是给规划模型看的"钱花在哪"，必须和面板同一口径：
                 # 没估算出来就写"未估算"，不能写一个带默认价的假数字。
@@ -199,7 +207,11 @@ class TripGearService:
                     if ground_cap is not None else []
                 ),
                 *(
-                    [f"点名购买：{'；'.join(facts.purchase_items)}"]
+                    [
+                        f"点名购买：{'；'.join(facts.purchase_items)}"
+                        "（商品价格由装备模块单独核算，不要把商品购物款写进逐日行程费用；"
+                        "若行程里安排逛街/到店，条目费用请写 0）"
+                    ]
                     if facts.purchase_items else []
                 ),
                 f"住宿：{facts.lodging or '未指定'}",
@@ -291,12 +303,9 @@ class TripGearService:
                     if str(item.activity or "").strip()
                 ],
                 lodging=facts.lodging,
-                # 住宿费必须落进 itinerary：以前模型路径只写 lodging 字段、
-                # 不写金额，住宿一分钱不进预算，"5000 只用掉 2000"有一半来自这里。
-                # 认不出的住宿方式按 0（不替用户假设高价），但会由约束清单提示。
-                lodging_cost=lodging_cost_for(
-                    facts.lodging, facts.effective_people, nightly=facts.lodging_budget
-                ),
+                # 住宿费统一交由下游 apply_estimates 按"两人一间 × (days - 1) 晚"估算，
+                # 不在这里按人头预填，否则 apply_estimates 会误判为模型自估而跳过纠偏。
+                lodging_cost=0.0,
             )
             for day in result.days
         ]

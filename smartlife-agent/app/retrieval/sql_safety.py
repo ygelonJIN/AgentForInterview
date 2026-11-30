@@ -13,7 +13,7 @@ class SQLSafetyError(ValueError):
 _PUBLIC_TABLES = {
     "products": {
         "id", "name", "category", "subcategory", "price", "waterproof", "brand",
-        "stock", "description", "rating", "created_at",
+        "stock", "description", "rating", "specs", "lead_time_days", "created_at",
     },
     "reviews": {
         "id", "product_id", "user_id", "content", "rating", "created_at",

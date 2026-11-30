@@ -52,6 +52,11 @@ def test_route(message, expected):
         # 购物 + 旅行 + 装备场景 → trip_gear（它本来就含商品检索）
         ("买一个帐篷和睡袋，再去莫干山露营两天", "trip_gear"),
         ("推荐跑鞋，再制定杭州两天计划", "trip_gear"),
+        ("去北京玩一周，我想买一套中式西装", "trip_gear"),
+        ("去广州玩一周，预算5000块，我要买一套中山装", "trip_gear"),
+        ("去广州玩一周，帮我推荐一件羊绒衫", "trip_gear"),
+        ("去广州玩5天，预算5000块。我想要一件黑色毛衣。", "trip_gear"),
+        ("去洛杉矶玩5天，预算8000，我要买一套西装。", "trip_gear"),
         ("推荐一双跑鞋", "shopping"),
         # 纯旅行规划走 travel：同一张图剥掉装备段，面板一致
         ("去莫干山玩三天", "travel"),
@@ -69,6 +74,11 @@ def test_keyword_route_targets(message, expected):
 def test_keyword_layer_returns_none_when_evidence_is_weak():
     assert _keyword_classify("你好") is None
     assert _keyword_classify("价格多少钱") is None
+    # 含明确购买动作但商品不在词表内：不能凭旅游强信号短路跳过小模型
+    assert _keyword_classify("去北京玩一周，我想买点本地特产") is None
+    assert _keyword_classify("去北京玩三天，想入手一条阔腿裤") is not None
+    # 推荐景点/攻略仍可直接走 travel
+    assert _keyword_classify("去广州玩一周，推荐几个景点")["intent"] == "travel"
 
 
 @pytest.mark.parametrize(

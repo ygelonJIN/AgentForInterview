@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List
 
-from app.nlu import lexicon
+from app.nlu import lexicon, purchase
 
 TRAVEL_DURATION = re.compile(
     r"(?:玩|游|待|停留|去)\s*(?:\d+|[一两二三四五六七八九十])\s*(?:天|日|周|星期|礼拜)"
@@ -31,6 +31,10 @@ _VERB_ALT = "|".join(re.escape(word) for word in _DEPART_VERBS)
 _TRAVEL_STRUCT = re.compile(
     rf"(?:{_VERB_ALT})\s*(?:{_PLACE_ALT})"      # 去杭州 / 飞三亚 / 回汕头
     rf"|(?:{_PLACE_ALT})\s*(?:出发|玩|逛|游)"    # 杭州出发 / 三亚玩两天
+)
+# 词表外的境外/小众城市（"去洛杉矶玩5天""飞东京旅游"）：保留结构信号，避免只靠地名表漏掉海外行程。
+_OPEN_TRAVEL_STRUCT = re.compile(
+    rf"(?:{_VERB_ALT})\s*[\u4e00-\u9fa5]{{2,6}}\s*(?:玩|游|待|停留|旅游|旅行|出差|度假)"
 )
 
 SHOPPING_THRESHOLD = 1.2
@@ -119,12 +123,12 @@ class IntentScores:
 
     @property
     def travel_strong(self) -> bool:
-        """强旅游词，或 地名 + 时长/出行结构。只有地名不算。"""
+        """强旅游词，或地名/开放集出行结构 + 时长/出行结构。只有地名不算。"""
         if self.travel_strong_words:
             return True
-        return bool(self.travel_places) and (
-            self.travel_context or self.travel_has_duration
-        )
+        if self.travel_places:
+            return self.travel_context or self.travel_has_duration
+        return self.travel_context and self.travel_has_duration
 
     @property
     def service_strong(self) -> bool:
@@ -160,6 +164,13 @@ def score_intents(message: str) -> IntentScores:
     products = _alive_terms(text, lexicon.PRODUCT_NOUNS) + _alive_terms(text, lexicon.BRANDS)
     actions = _alive_terms(text, lexicon.SHOPPING_ACTIONS)
     weak = _alive_terms(text, lexicon.SHOPPING_WEAK)
+    # 句式抽出的点名购买（"想要一件黑色毛衣"）：商品词表是开放集，补不完；
+    # 结构本身就同时证明了"有商品 + 有购买意愿"。
+    for target in purchase.extract_purchase_targets(text):
+        if not any(target.core in term or term in target.core for term in products):
+            products.append(target.core)
+        if "点名购买" not in actions:
+            actions.append("点名购买")
     result.product_hits = products
     result.shopping_actions = actions
     result.hits["shopping"] = products + actions
@@ -171,7 +182,7 @@ def score_intents(message: str) -> IntentScores:
     # ---- 旅游 ----
     strong = _alive_terms(text, lexicon.TRAVEL_STRONG)
     scenes = _alive_terms(text, lexicon.TRAVEL_SCENE)
-    places = _alive_terms(text, lexicon.PLACES)
+    places = _alive_terms(purchase.mask_purchase_targets(text), lexicon.PLACES)
     travel_hits = places + strong + scenes
     score = _W_PLACE * len(places) + _W_TRAVEL * len(strong) + _W_SCENE * len(scenes)
 
@@ -187,9 +198,10 @@ def score_intents(message: str) -> IntentScores:
     elif bare_match:
         travel_hits.append(bare_match.group(0))
         score += _W_BARE_DURATION
-    # 地名 + 出行结构（"去杭州"）比单说地名更像一次出行
+    # 地名 + 出行结构（"去杭州"）或开放集"去X玩"结构比单说地名更像一次出行
     structured = has_travel_structure(text)
-    if places and structured:
+    open_structured = bool(_OPEN_TRAVEL_STRUCT.search(text))
+    if (places and structured) or (not places and open_structured):
         score += _W_CONTEXT
 
     result.hits["travel"] = travel_hits
@@ -200,7 +212,7 @@ def score_intents(message: str) -> IntentScores:
     result.travel_has_duration = has_duration or bare_duration
     # 地名之外还有没有证据，决定"只有地名"时要不要强求出行结构。
     result.travel_evidence = bool(strong or scenes or has_duration or bare_duration)
-    result.travel_context = bool(places and structured)
+    result.travel_context = bool((places and structured) or open_structured)
 
     # ---- 客服 ----
     # 强词与普通词合并匹配再按权重累加：matched_terms 会按跨度去重，
@@ -256,7 +268,7 @@ def has_strong_shopping_signal(message: str) -> bool:
     text = str(message or "")
     return bool(
         _alive_terms(text, lexicon.PRODUCT_NOUNS) + _alive_terms(text, lexicon.BRANDS)
-    )
+    ) or purchase.has_purchase_target(text)
 
 
 def mentions_product_target(message: str) -> bool:
@@ -264,7 +276,13 @@ def mentions_product_target(message: str) -> bool:
 
 
 def has_purchase_verb(message: str) -> bool:
-    return any(verb in str(message or "") for verb in lexicon.PURCHASE_VERBS)
+    """购买意愿：动词表命中，或句式本身是点名购买（"想要一件X""需要两双Y"）。
+
+    只看动词表时，"去广州玩，想要一件冲锋衣"会被 ``_apply_travel_gear_policy``
+    当成"提到了商品但没打算买"，把购物意图删掉，整轮掉进没有装备段的 travel。
+    """
+    text = str(message or "")
+    return any(verb in text for verb in lexicon.PURCHASE_VERBS) or purchase.has_purchase_target(text)
 
 
 def mentions_owned_item(message: str) -> bool:

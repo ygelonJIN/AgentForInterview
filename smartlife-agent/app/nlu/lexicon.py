@@ -11,6 +11,7 @@ from __future__ import annotations
 PRODUCT_NOUNS = (
     "鞋", "鞋子", "跑鞋", "跑步鞋", "运动鞋", "登山鞋", "徒步鞋", "凉鞋", "拖鞋", "靴子",
     "衣服", "上衣", "T恤", "衬衫", "裤子", "外套", "连衣裙", "裙子", "羽绒服", "抓绒",
+    "西装", "正装", "套装", "礼服", "晚礼服", "燕尾服", "中山装", "汉服", "风衣", "大衣",
     "冲锋衣", "泳衣", "泳镜", "帽子", "手套", "围巾", "袜子", "内衣",
     "手机", "电脑", "笔记本", "平板", "耳机", "相机", "镜头", "手表", "手环",
     "显示器", "键盘", "鼠标", "充电宝", "充电器", "音箱", "路由器",
@@ -248,3 +249,23 @@ def is_negated(text: str, term: str, window: int = 4) -> bool:
         return False
     before = text[max(0, index - window):index]
     return any(prefix in before for prefix in NEGATION_PREFIXES)
+
+
+def mask_non_place_terms(text: str) -> str:
+    """遮盖包含地名的商品名或路名（如"中山装""北京路"），避免被地名表误切。"""
+    source = str(text or "")
+    if not source:
+        return ""
+    chars = list(source)
+    for term in PRODUCT_NOUNS + BRANDS:
+        if len(term) < 2:
+            continue
+        start = 0
+        while True:
+            idx = source.find(term, start)
+            if idx < 0:
+                break
+            for pos in range(idx, idx + len(term)):
+                chars[pos] = " "
+            start = idx + len(term)
+    return "".join(chars)

@@ -24,6 +24,7 @@ def test_少玩一天真的删掉一天():
     assert result["cut"] == "day"
     assert len(result["itinerary"]["days"]) == 1
     assert facts.days == 1
+    assert result["itinerary"]["days"][-1]["lodging_cost"] == 0.0
 
 
 def test_砍掉最贵的一项():
