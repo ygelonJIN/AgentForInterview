@@ -79,3 +79,84 @@ def test_clarify_timeout_leaves_room_for_external_facts():
 
     assert NODE_TIMEOUTS["clarify"] > FACT_TIMEOUT_SECONDS
     assert NODE_TIMEOUTS["derive"] > FACT_TIMEOUT_SECONDS
+
+
+def test_plan_timeout_leaves_room_for_fallback():
+    """plan 模型预算必须严格小于节点超时，否则硬杀会跳过 fallback_itinerary。"""
+    from app.graphs.subgraphs.trip_gear import NODE_TIMEOUTS, PLAN_LLM_TIMEOUT
+
+    assert NODE_TIMEOUTS["plan"] > PLAN_LLM_TIMEOUT
+
+
+def test_plan_node_falls_back_when_planner_times_out(monkeypatch):
+    """planner 超时时平稳降级到兜底行程，不抛出 NodeTimeoutError。"""
+    import app.graphs.subgraphs.trip_gear as tg_graph
+
+    monkeypatch.setattr(tg_graph, "PLAN_LLM_TIMEOUT", 0.05)
+
+    async def slow_planner(facts, constraints):
+        await asyncio.sleep(0.5)
+        return None
+
+    events = []
+    graph = build_travel_graph()
+    ctx = TurnContext(
+        services=_Services(),
+        trace_id="travel-plan-timeout",
+        bound_writer=events.append,
+        extra={"planner": slow_planner},
+    )
+    state = asyncio.run(graph.ainvoke(
+        {
+            "user_message": "去法国玩一周，一个人，明天出发，从上海出发，坐飞机，住酒店每晚500元",
+            "thread_id": "travel-plan-timeout",
+            "user_id": "u",
+            "classification": {"intent": "travel", "route": "plan_and_execute", "sub_intent": "plan_trip"},
+        },
+        context=ctx,
+    ))
+
+    assert state["status"] == "ok"
+    plan_events = [event for event in events if event.get("event") == "plan_result"]
+    assert plan_events
+    plan = plan_events[-1]["data"]
+    assert plan["with_gear"] is False
+    assert len(plan["itinerary"]["days"]) == 7
+
+
+def test_service_plan_travel_only_skips_catalog_and_retries_on_timeout(monkeypatch):
+    """纯旅行模式不注入商品目录；模型超时时直接降级而不重跑第二轮。"""
+    from types import SimpleNamespace
+    from app.trip_gear.models import TripFacts
+    from app.trip_gear.service import TripGearService
+
+    svc = TripGearService.__new__(TripGearService)
+    svc.plan_prompt = SimpleNamespace(
+        messages=[
+            SimpleNamespace(prompt=SimpleNamespace(template="{catalog}")),
+            SimpleNamespace(prompt=SimpleNamespace(template="{facts}")),
+        ]
+    )
+    seen_prompts = []
+
+    class _SlowLLM:
+        async def ainvoke(self, messages):
+            seen_prompts.append("\n".join(str(getattr(m, "content", "")) for m in messages))
+            await asyncio.sleep(0.2)
+            return SimpleNamespace(content="{}")
+
+    svc.llm = _SlowLLM()
+    monkeypatch.setattr(
+        "app.trip_gear.service.catalog_digest",
+        lambda: (_ for _ in ()).throw(AssertionError("travel-only 不应加载商品目录")),
+    )
+
+    facts = TripFacts(destination="法国", days=7, origin="上海", transport="flight")
+    itinerary, suggestions = asyncio.run(
+        svc._plan(facts, [], with_gear=False, timeout_seconds=0.05)
+    )
+
+    assert len(seen_prompts) == 1
+    assert "不需要输出 gear 字段" in seen_prompts[0]
+    assert len(itinerary.days) == 7
+    assert suggestions == []

@@ -250,11 +250,21 @@ class ReasoningChatOpenAI(ChatOpenAI):
 
 
 def create_llm(model_name: str = None, temperature: float = 0, max_tokens: int = 4096) -> ChatOpenAI:
+    try:
+        request_timeout = max(
+            5.0,
+            float(os.environ.get("SMARTLIFE_MAIN_MODEL_TIMEOUT_SECONDS", "60")),
+        )
+    except ValueError:
+        request_timeout = 60.0
     kwargs = {
         "model": model_name or _main["model"],
         "temperature": temperature,
         "max_tokens": max_tokens,
         "api_key": _env_api_key("main", _main["api_key"]),
+        # 显式限制单次请求超时并关闭 SDK 隐式重试，避免与图节点超时相互放大。
+        "timeout": request_timeout,
+        "max_retries": 0,
     }
     if _main["base_url"]:
         kwargs["base_url"] = _main["base_url"]

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from datetime import date
 from typing import Any, Dict, List, Optional
 
@@ -97,6 +98,34 @@ gear 的 name 必须取自【我们商品库里现有的品类】里出现过的
 目录里没有的品类不要写。也不要写身份证/手机/充电器这类通用物品。"""
 
 
+_TRAVEL_ONLY_JSON_SCHEMA_HINT = """只输出一个 JSON 对象，不要任何解释文字，不要 markdown 代码块。
+结构如下：
+{
+  "days": [
+    {
+      "day": 1,
+      "city": "城市名（多城市行程必填，单城市可留空）",
+      "items": [
+        {"time": "09:00", "activity": "活动描述", "duration_min": 90, "cost": 0}
+      ]
+    }
+  ]
+}
+要求：days 的数量必须等于给定天数；items 至少 3 条；cost 为整数元，免费或不确定写 0。"""
+
+_TRAVEL_ONLY_SYSTEM_PROMPT = """你是行程规划师。根据给定事实排一份逐日行程。
+
+要求：
+1. 只安排真实可执行的活动，不编造景点、票价或实时信息；
+2. 每天 4-6 个安排，包含用餐和休息，活动时间在 08:00-21:00 之间；
+3. time 用 HH:MM；duration_min 用分钟；cost 用整数元估算——免费才写 0，有价格但拿不准时按当地一般水平给一个整数，不要因为不确定就写 0；
+4. 行程要贴合事实：住宿方式、天气、同行人、预算都要考虑；逐日花费（餐饮/门票/市内交通）合计要贴进【地面可花上限】（若给出）或行程预算，不低于七成、不超出；
+4b. **大交通由你估算，并写成当天的一条条目**：去程写在第 1 天、返程写在最后一天、换城市写在换城那天，activity 按实际方式写成"机票/高铁/大巴/轮渡 上海→杭州（2 人）"，cost 写这一趟合计的整数元（含所有人、按常识估价，宁略高不省略）；
+4c. **住宿不要写成条目**：系统会按用户给的每晚预算单独列一行，你写进条目就会重复计一遍；每晚预算在【事实】里，按它安排住宿档次即可；
+5. 天数必须与给定天数一致；
+6. 本次仅规划行程，不需要输出 gear 字段。"""
+
+
 class _InferredConstraint(BaseModel):
     """模型补充的约束条目。"""
 
@@ -164,6 +193,9 @@ class TripGearService:
         self,
         facts: TripFacts,
         constraints: List[Constraint],
+        *,
+        with_gear: bool = True,
+        timeout_seconds: float = 75.0,
     ) -> tuple[Itinerary, List[GearItem]]:
         nights = max(0, int(facts.days or 0) - 1)
         intercity, _ = intercity_estimate(facts)
@@ -226,11 +258,20 @@ class TripGearService:
             ]
         )
 
-        messages = self._plan_messages(facts_text)
+        messages = (
+            self._plan_messages(facts_text)
+            if with_gear
+            else self._plan_messages_travel_only(facts_text)
+        )
 
         # 两轮：首轮直接要 JSON；失败后把错误回灌，要求只输出 JSON 再试一次。
+        # 必须受总时间预算约束，避免拖垮外层图节点。
+        deadline = time.monotonic() + max(5.0, float(timeout_seconds))
         last_error = ""
         for attempt in range(2):
+            remaining = deadline - time.monotonic()
+            if remaining < (10.0 if attempt > 0 else 1.0):
+                break
             try:
                 hint = (
                     messages
@@ -245,16 +286,22 @@ class TripGearService:
                     ]
                 )
                 with timed_span("model.trip_gear_plan") as measurement:
-                    response = await self.llm.ainvoke(hint)
+                    response = await asyncio.wait_for(
+                        self.llm.ainvoke(hint),
+                        timeout=remaining,
+                    )
                     measurement.add_attributes(extract_model_usage(response))
                 payload = _extract_json(_text_of(response))
                 result = _PlanOutput.model_validate(payload)
                 itinerary, suggestions = self._from_plan_output(facts, result)
                 if itinerary is not None:
-                    return itinerary, suggestions
+                    return itinerary, ([] if not with_gear else suggestions)
                 last_error = "days 为空"
             except (ValidationError, ValueError, TypeError) as exc:
                 last_error = f"{type(exc).__name__}: {exc}"[:300]
+            except asyncio.TimeoutError as exc:
+                log_exception("trip_gear.plan.timeout", exc, {"attempt": attempt + 1, "timeout": timeout_seconds})
+                return fallback_itinerary(facts), []
             except Exception as exc:  # 网络、鉴权、模型不支持等
                 log_exception("trip_gear.plan", exc)
                 return fallback_itinerary(facts), []
@@ -274,6 +321,15 @@ class TripGearService:
         return [
             SystemMessage(content=system),
             SystemMessage(content=_JSON_SCHEMA_HINT),
+            HumanMessage(content=human),
+        ]
+
+    def _plan_messages_travel_only(self, facts_text: str) -> List[Any]:
+        """纯旅行规划精简提示词：不注入商品目录、不要求 gear，降低长行程耗时。"""
+        human = self.plan_prompt.messages[1].prompt.template.replace("{facts}", facts_text)
+        return [
+            SystemMessage(content=_TRAVEL_ONLY_SYSTEM_PROMPT),
+            SystemMessage(content=_TRAVEL_ONLY_JSON_SCHEMA_HINT),
             HumanMessage(content=human),
         ]
 

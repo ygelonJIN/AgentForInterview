@@ -19,6 +19,7 @@ from app.graphs._util import resolve
 from app.graphs.context import TurnContext
 from app.nlu import lexicon
 from app.nlu.transport import transport_label
+from app.observability import log_exception
 from app.streaming import EventType
 from app.trip_gear.constraints import (
     _vague_city_request,
@@ -72,6 +73,9 @@ CONSTRAINT_INFER_TIMEOUT = 6.0
 SLOT_ASSIST_TIMEOUT = 4.5
 # 模型挑款是锦上添花：超时就用打分结果，不能拖住整轮。
 MODEL_SELECT_TIMEOUT = 9.0
+# 行程生成必须严格小于节点超时（120s）：留足余量给估算、预算裁剪与 fallback_itinerary 兜底，
+# 绝不能让模型阻塞到 LangGraph 硬杀节点抛出 NodeTimeoutError。
+PLAN_LLM_TIMEOUT = 75.0
 # 外部事实（天气/空气质量/汇率/假日）并发取，每条单独限时。
 # provider 自己是 10s×3 重试，串起来最坏两分钟；并发 + 单条 8s 才有上限。
 # 8s 是按冷启动实测定的：一次地理编码 + 一次预报约 4~5s，4s 会把多城市全掐断。
@@ -705,6 +709,26 @@ def _enforce_day_time_cap(itinerary: Itinerary, facts: TripFacts) -> Itinerary:
     return itinerary
 
 
+def _invoke_planner(
+    planner: Callable[..., Any],
+    facts: TripFacts,
+    constraints: List[Constraint],
+    *,
+    with_gear: bool,
+) -> Any:
+    """按签名向 planner 透传可选参数，兼容只接收 (facts, constraints) 的测试替身。"""
+    kwargs: Dict[str, Any] = {}
+    try:
+        params = inspect.signature(planner).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "with_gear" in params:
+        kwargs["with_gear"] = with_gear
+    if "timeout_seconds" in params:
+        kwargs["timeout_seconds"] = PLAN_LLM_TIMEOUT
+    return planner(facts, constraints, **kwargs)
+
+
 async def plan(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str, Any]:
     facts = TripFacts.model_validate(state["facts"])
     constraints = [Constraint.model_validate(item) for item in state["constraints"]]
@@ -717,9 +741,13 @@ async def plan(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str,
     itinerary: Optional[Itinerary] = None
     model_itinerary = False
     suggestions: List[GearItem] = []
+    with_gear = bool(state.get("with_gear", True))
     if planner:
         try:
-            result = await resolve(planner(facts, constraints))
+            result = await asyncio.wait_for(
+                resolve(_invoke_planner(planner, facts, constraints, with_gear=with_gear)),
+                timeout=PLAN_LLM_TIMEOUT,
+            )
             if isinstance(result, tuple) and len(result) == 2:
                 itinerary, raw_suggestions = result
                 suggestions = [
@@ -728,7 +756,11 @@ async def plan(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str,
                 ]
             else:
                 itinerary = result
-        except Exception:
+        except asyncio.TimeoutError as exc:
+            log_exception("trip_gear.plan.timeout", exc, {"timeout": PLAN_LLM_TIMEOUT})
+            itinerary = None
+        except Exception as exc:
+            log_exception("trip_gear.plan.error", exc)
             itinerary = None
     if not isinstance(itinerary, Itinerary):
         itinerary = fallback_itinerary(facts)
