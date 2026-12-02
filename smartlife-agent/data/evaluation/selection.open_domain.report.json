@@ -1,0 +1,315 @@
+{
+  "total_cases": 20,
+  "in_stock_hit_rate": 0.8235,
+  "no_match_recall": 1.0,
+  "no_match_advice_rate": 1.0,
+  "adult_kids_leak_rate": 0.0,
+  "mean_retrieval_ms": 394.6,
+  "p95_retrieval_ms": 556.9,
+  "records": [
+    {
+      "id": "od-01",
+      "query": "想要一件黑色羊毛毛衣，预算500以内",
+      "passed": true,
+      "statuses": [
+        "exact"
+      ],
+      "selected": [
+        "ZARA 黑色圆领纯羊毛套头毛衣"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 484.4,
+      "total_ms": 7814.3
+    },
+    {
+      "id": "od-02",
+      "query": "想要一件立领风衣，防风中长款",
+      "passed": true,
+      "statuses": [
+        "exact"
+      ],
+      "selected": [
+        "播broadcast 藏青色立领中长款防泼水风衣"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 295.8,
+      "total_ms": 7607.0
+    },
+    {
+      "id": "od-03",
+      "query": "需要一套法式小香风穿搭，预算1000左右",
+      "passed": true,
+      "statuses": [
+        "substitute",
+        "substitute"
+      ],
+      "selected": [
+        "播broadcast 米白色圆领编织毛呢短外套",
+        "播broadcast 米白色高腰A字粗花呢高腰半身裙"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 417.0,
+      "total_ms": 32275.9
+    },
+    {
+      "id": "od-04",
+      "query": "周末去户外音乐节，想配一套出片又实用的装备和防晒",
+      "passed": false,
+      "statuses": [
+        "no_match"
+      ],
+      "selected": [],
+      "kids_leak": false,
+      "retrieval_ms": 283.3,
+      "total_ms": 29568.5
+    },
+    {
+      "id": "od-05",
+      "query": "去体育场看演唱会，帮我挑望远镜和降噪耳塞",
+      "passed": true,
+      "statuses": [
+        "substitute",
+        "substitute"
+      ],
+      "selected": [
+        "尼康 深灰便携折叠高清望远镜10x25",
+        "安耳悠 军绿色高保真现场降噪耳塞"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 383.1,
+      "total_ms": 21653.3
+    },
+    {
+      "id": "od-06",
+      "query": "去川西高寒露营，最低零下10度，帮我挑一条够暖的睡袋",
+      "passed": true,
+      "statuses": [
+        "exact"
+      ],
+      "selected": [
+        "黑冰 黑色高寒-10℃鹅绒睡袋"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 426.6,
+      "total_ms": 9745.0
+    },
+    {
+      "id": "od-07",
+      "query": "2个人露营，需要一顶双人防水帐篷和防潮垫",
+      "passed": true,
+      "statuses": [
+        "exact",
+        "substitute"
+      ],
+      "selected": [
+        "火枫 沙色双人防水帐篷",
+        "原始人 黑色加厚自动充气防潮垫·Pro2"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 279.3,
+      "total_ms": 21348.7
+    },
+    {
+      "id": "od-08",
+      "query": "买一套织金马面裙汉服去拍古风照片",
+      "passed": true,
+      "statuses": [
+        "no_match",
+        "no_match",
+        "no_match"
+      ],
+      "selected": [],
+      "kids_leak": false,
+      "retrieval_ms": 394.1,
+      "total_ms": 15461.1
+    },
+    {
+      "id": "od-09",
+      "query": "想要一条暗黑系哥特洛丽塔裙参加漫展",
+      "passed": true,
+      "statuses": [
+        "no_match"
+      ],
+      "selected": [],
+      "kids_leak": false,
+      "retrieval_ms": 328.9,
+      "total_ms": 14690.7
+    },
+    {
+      "id": "od-10",
+      "query": "准备去崇礼滑单板，想买一套单板滑雪护具（护腕护臀护膝）",
+      "passed": true,
+      "statuses": [
+        "no_match",
+        "no_match",
+        "no_match"
+      ],
+      "selected": [],
+      "kids_leak": false,
+      "retrieval_ms": 559.3,
+      "total_ms": 19346.0
+    },
+    {
+      "id": "od-11",
+      "query": "成人男生买件纯棉T恤和直筒牛仔裤，不要童装",
+      "passed": false,
+      "statuses": [
+        "no_match",
+        "substitute"
+      ],
+      "selected": [
+        "优衣库 男士黑色直筒多袋工装长裤"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 315.0,
+      "total_ms": 9021.0
+    },
+    {
+      "id": "od-12",
+      "query": "给6岁孩子买一件儿童防风外套和儿童运动鞋",
+      "passed": true,
+      "statuses": [
+        "exact",
+        "exact"
+      ],
+      "selected": [
+        "安踏儿童 黑色儿童防风连帽外套(110-140cm)",
+        "Adidas Kids 黑色儿童防滑网面运动鞋(110-140cm)"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 448.0,
+      "total_ms": 13800.1
+    },
+    {
+      "id": "od-13",
+      "query": "下周去海边度假，帮女生买泳衣、防晒霜和墨镜",
+      "passed": true,
+      "statuses": [
+        "exact",
+        "exact",
+        "exact"
+      ],
+      "selected": [
+        "Speedo 黑色女士防晒连体泳衣",
+        "安耐晒 银色高倍防水防晒霜SPF50+",
+        "陌森 黑色大框显瘦太阳镜"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 438.9,
+      "total_ms": 16936.9
+    },
+    {
+      "id": "od-14",
+      "query": "去海外出差一周，需要20寸登机箱、转换插头和登机充电宝",
+      "passed": true,
+      "statuses": [
+        "exact",
+        "exact",
+        "exact"
+      ],
+      "selected": [
+        "新秀丽 黑色20寸可登机PC万向轮行李箱",
+        "绿联 黑色带双Type-C旅行转换插座",
+        "小米 黑色自带线轻薄登机充电宝·T2"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 396.1,
+      "total_ms": 13131.5
+    },
+    {
+      "id": "od-15",
+      "query": "参加朋友婚礼需要一套黑色商务西装和真皮皮鞋",
+      "passed": true,
+      "statuses": [
+        "substitute",
+        "substitute"
+      ],
+      "selected": [
+        "朗姿 黑色防泼水羊毛西装套装",
+        "ECCO 黑色头层牛皮商务皮鞋"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 433.7,
+      "total_ms": 32963.3
+    },
+    {
+      "id": "od-16",
+      "query": "去雨崩重装徒步，需要40L以上登山包和防水硬壳冲锋衣",
+      "passed": true,
+      "statuses": [
+        "exact",
+        "exact",
+        "no_match",
+        "exact"
+      ],
+      "selected": [
+        "凯乐石 白色重装背负登山包40L",
+        "Osprey 黑色硬壳全压胶冲锋衣",
+        "北面 黑色铝合金外锁减震登山杖"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 440.6,
+      "total_ms": 16509.5
+    },
+    {
+      "id": "od-17",
+      "query": "女生想买件米白色羊绒开衫配高腰阔腿裤，预算900",
+      "passed": false,
+      "statuses": [
+        "no_match"
+      ],
+      "selected": [],
+      "kids_leak": false,
+      "retrieval_ms": 286.4,
+      "total_ms": 24009.8
+    },
+    {
+      "id": "od-18",
+      "query": "买一件中式立领中山装参加正式活动",
+      "passed": true,
+      "statuses": [
+        "exact"
+      ],
+      "selected": [
+        "朗姿 藏青色经典立领中山装套装"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 352.6,
+      "total_ms": 8883.3
+    },
+    {
+      "id": "od-19",
+      "query": "坐长途国际航班，想要护颈枕、遮光眼罩和晕车贴",
+      "passed": true,
+      "statuses": [
+        "exact",
+        "no_match",
+        "exact"
+      ],
+      "selected": [
+        "3M 银色记忆棉U型护颈枕",
+        "邦迪 浅蓝色长途乘车晕车贴套装"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 556.9,
+      "total_ms": 17972.6
+    },
+    {
+      "id": "od-20",
+      "query": "去大理洱海骑行，需要防晒冰袖、防晒帽和偏光墨镜",
+      "passed": true,
+      "statuses": [
+        "exact",
+        "no_match",
+        "substitute"
+      ],
+      "selected": [
+        "OHSUNNY 黑色UPF50+冰丝防晒袖套",
+        "帕森 黑色偏光防紫外线太阳镜"
+      ],
+      "kids_leak": false,
+      "retrieval_ms": 373.0,
+      "total_ms": 17591.8
+    }
+  ]
+}

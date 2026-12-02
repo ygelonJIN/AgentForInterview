@@ -74,6 +74,14 @@ class ClassificationResult(BaseModel):
         default="",
         description="分类理由"
     )
+    commerce_trigger: Literal["explicit", "confirm", "none"] = Field(
+        default="none",
+        description="商品触发三级策略：explicit(显式购买/装备需求), confirm(活动潜在缺口被动确认), none(不触发商品)"
+    )
+    trigger_reason: str = Field(
+        default="",
+        description="商品触发判定的简要理由"
+    )
 
     @model_validator(mode="after")
     def _normalize_intents(self):
@@ -83,18 +91,30 @@ class ClassificationResult(BaseModel):
         self.primary_intent = self.intent
         if not self.intents:
             self.intents = [self.intent]
-            return self
-        deduped = list(dict.fromkeys(self.intents))
-        if self.intent in deduped:
-            deduped.remove(self.intent)
-            deduped.insert(0, self.intent)
         else:
-            self.intent = deduped[0]
-        self.intents = deduped[:2]
+            deduped = list(dict.fromkeys(self.intents))
+            if self.intent in deduped:
+                deduped.remove(self.intent)
+                deduped.insert(0, self.intent)
+            else:
+                self.intent = deduped[0]
+            self.intents = deduped[:2]
         allowed = _allowed_intents()
         unknown = [item for item in self.intents if item not in allowed]
         if unknown:
             raise ValueError(f"未知意图: {unknown}；可用 {sorted(allowed)}")
+        # 当未显式指定 commerce_trigger 时，按意图与子意图补齐保守默认
+        if self.commerce_trigger == "none":
+            if "shopping" in self.intents or self.intent == "shopping":
+                self.commerce_trigger = "explicit"
+                if not self.trigger_reason:
+                    self.trigger_reason = "显式购物意图"
+            elif str(self.sub_intent or "").strip().lower() in {
+                "gear_plan", "equipment_plan", "packing_list", "gear_checklist", "trip_gear",
+            }:
+                self.commerce_trigger = "explicit"
+                if not self.trigger_reason:
+                    self.trigger_reason = "显式行程装备规划"
         return self
 
     @property
@@ -393,16 +413,27 @@ sub_intent 取值：
 - 用户要的是"出行清单/装备清单/带什么东西/行程加装备一起规划"时，sub_intent 必须写 "gear_plan"；
 - 其他情况写一句不超过 8 字的简述（例如"商品比价"、"订单售后"）。
 
+商品触发策略（commerce_trigger + trigger_reason，与 intent 正交）：
+- "explicit": 用户明确说了要买/要挑/要配某件商品、穿搭、装备，或明确要求“带装备规划”（如“想要黑色毛衣”“需要一套法式小香风”“去露营帮我配装备”“去海边顺便买套裙子”）。
+- "confirm": 用户未明说要买东西，但活动具有高概率场景缺口（户外音乐节/演唱会/徒步穿越/海边度假/漫展等），需要被动确认（先答主诉求，末尾询问是否顺便配装备/穿搭，不强塞商品）。
+- "none": 日常短时室内活动（看电影、吃火锅、喝咖啡）、纯问答、城市对比或客服订单查询，完全不触发商品。
+
+语义角色反例（严禁按词袋/单个地名误判）：
+- “我是一个广州人，我要买一套西装” → 广州是身份背景，不是去旅游！intent="shopping", intents=["shopping"], commerce_trigger="explicit"
+- “我要去广州参加音乐节，3天” → 出行+户外音乐节活动，未明说买东西：intent="travel", route="plan_and_execute", sub_intent="plan_trip", commerce_trigger="confirm", trigger_reason="户外音乐节可能涉及防晒、雨具、便携装备或穿搭需求"
+- “周末去看电影” → 室内短时日常活动：intent="general", commerce_trigger="none"
+- “去广州玩3天，顺便买一套法式小香风” → 出行+显式点名买穿搭：intent="travel", intents=["travel","shopping"], route="plan_and_execute", commerce_trigger="explicit"
+
 严格返回JSON，不要其他文字：
-{{"route": "...", "intent": "...", "intents": ["..."], "primary_intent": "...", "intent_scores": {{"...": 0.X}}, "sub_intent": "...", "retrieval": "...", "confidence": 0.X, "reason": "..."}}"""),
-            ("user", "对话上下文：{context}\n关键词线索：{keyword_hint}\n\n当前消息：{message}")
+{{"route": "...", "intent": "...", "intents": ["..."], "primary_intent": "...", "intent_scores": {{"...": 0.X}}, "sub_intent": "...", "retrieval": "...", "confidence": 0.X, "reason": "...", "commerce_trigger": "explicit|confirm|none", "trigger_reason": "..."}}"""),
+            ("user", "对话上下文：{context}\n\n当前消息：{message}")
 ])
 
 _CLASSIFY_ARBITER_PROMPT = ChatPromptTemplate.from_messages([
     ("system", """你是分类纠错与仲裁器。独立分析用户当前消息，并检查候选分类是否合理。
 
 只允许输出一个严格 JSON 对象，必须包含：
-route、intent、intents、primary_intent、intent_scores、sub_intent、retrieval、confidence、reason。
+route、intent、intents、primary_intent、intent_scores、sub_intent、retrieval、confidence、reason、commerce_trigger、trigger_reason。
 
 判定口径（与主分类器一致，不要自行发明）：
 - route: 单步查询、导购、客服、闲聊 -> react；多日行程、采购清单、预算分配、跨场景任务、需要用户确认计划 -> plan_and_execute
@@ -528,7 +559,7 @@ class UnifiedClassifier:
         description = (
             f"{describe_classification_method(method)} · 意图 {labels} · "
             f"检索 {RETRIEVAL_LABELS.get(retrieval, retrieval or '——')}"
-            f"{f'（{scope}）' if scope else ''} · 关键词命中 {hit_count} 个"
+            f"{f'（{scope}）' if scope else ''}"
         )
         try:
             await queue.emit(EventType.STEP, {
@@ -673,6 +704,9 @@ class UnifiedClassifier:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ClassificationResponseError("intent_scores 的值必须是数字")
             intent_scores[str(key)] = float(value)
+        raw_trigger = str(data.get("commerce_trigger") or "none").strip().lower()
+        if raw_trigger not in {"explicit", "confirm", "none"}:
+            raw_trigger = "none"
         payload = {
             "route": data.get("route", "react"),
             "intent": primary_intent,
@@ -683,6 +717,8 @@ class UnifiedClassifier:
             "retrieval": data.get("retrieval", "none"),
             "confidence": data.get("confidence", 0.5),
             "reason": data.get("reason", reason_default),
+            "commerce_trigger": raw_trigger,
+            "trigger_reason": str(data.get("trigger_reason") or "").strip(),
         }
         try:
             return ClassificationResult.model_validate(payload)
@@ -903,30 +939,29 @@ class UnifiedClassifier:
         previous: Optional[ClassificationResult] = None,
     ) -> ClassificationResult:
         """
-        同步分类（兼容旧代码）
-
-        Args:
-            message: 用户输入
-
-        Returns:
-            ClassificationResult: 分类结果
+        同步分类：取消关键词直通，正常消息统一走 1 次小模型语义分诊，
+        低置信度（<0.55）或格式异常时主模型仲裁一次，全挂才退回关键词兜底。
         """
-        # 第一层：只对当前消息做关键词判断，历史仅提供给模型上下文。
-        # 只有强证据才短路；弱证据带进第二层当线索。
-        evidence = _keyword_evidence(message)
-        if evidence and evidence.get("strength") == "strong":
-            return _keyword_result(evidence)
+        if _is_small_talk(message):
+            return ClassificationResult(
+                route="react",
+                intent="general",
+                sub_intent="chat",
+                retrieval="none",
+                confidence=0.95,
+                reason="纯寒暄快路径",
+                commerce_trigger="none",
+            )
 
         context_fallback = self._context_fallback(message, previous)
         if context_fallback:
             return context_fallback
 
-        # 第二层：小模型判断；低置信或格式失败时只做一次主模型仲裁。
+        # 全量小模型语义分诊；低置信或格式失败时只做一次主模型仲裁。
         candidate: Optional[ClassificationResult] = None
         try:
             result = self.chain.invoke({
                 "message": message,
-                "keyword_hint": _keyword_hint(evidence),
                 "context": self._format_context(history),
                 "extra_intents": _extra_intents_text(),
             })
@@ -967,30 +1002,29 @@ class UnifiedClassifier:
         previous: Optional[ClassificationResult] = None,
     ) -> ClassificationResult:
         """
-        异步分类（用于 streaming 流程）
-
-        Args:
-            message: 用户输入
-
-        Returns:
-            ClassificationResult: 分类结果
+        异步分类：取消关键词直通，正常消息统一走 1 次小模型语义分诊，
+        低置信度或格式异常时主模型仲裁一次，全挂才退回关键词兜底。
         """
-        # 第一层：只对当前消息做关键词判断，历史仅提供给模型上下文。
-        # 只有强证据才短路；弱证据带进第二层当线索。
-        evidence = _keyword_evidence(message)
-        if evidence and evidence.get("strength") == "strong":
-            return _keyword_result(evidence)
+        if _is_small_talk(message):
+            return ClassificationResult(
+                route="react",
+                intent="general",
+                sub_intent="chat",
+                retrieval="none",
+                confidence=0.95,
+                reason="纯寒暄快路径",
+                commerce_trigger="none",
+            )
 
         context_fallback = self._context_fallback(message, previous)
         if context_fallback:
             return context_fallback
 
-        # 第二层：小模型异步调用；低置信或格式失败时只做一次主模型仲裁。
+        # 全量小模型异步语义分诊；低置信或格式失败时只做一次主模型仲裁。
         candidate: Optional[ClassificationResult] = None
         try:
             result = await self.chain.ainvoke({
                 "message": message,
-                "keyword_hint": _keyword_hint(evidence),
                 "context": self._format_context(history),
                 "extra_intents": _extra_intents_text(),
             })
@@ -1032,48 +1066,40 @@ class UnifiedClassifier:
         previous: Optional[ClassificationResult] = None,
     ) -> ClassificationResult:
         """
-        流式分类 - 推送思考过程事件
-
-        Args:
-            message: 用户输入
-            queue: 事件队列
-
-        Returns:
-            ClassificationResult: 分类结果
+        流式分类 - 推送思考过程事件。
+        除纯寒暄与多轮上下文延续外，所有请求一律经小模型做完整语义分诊。
         """
-        # 第一层：只对当前消息做关键词判断，历史仅提供给模型上下文。
-        # 只有强证据才短路；弱证据带进第二层当线索，模型可以推翻。
-        evidence = _keyword_evidence(message)
-        # 关键词证据无论够不够硬都要摊在界面上：用户问"为什么选了这条链路"，
-        # 答案在这里，不在模型理由里。
-        display = keyword_display(message)
-        brief = hits_brief(display)
-        if evidence and evidence.get("strength") == "strong":
-            await queue.emit_thinking(
-                f"关键词层直通（强证据）：{brief}；本轮不调分类模型",
-                step="classify",
+        if _is_small_talk(message):
+            small_talk_result = ClassificationResult(
+                route="react",
+                intent="general",
+                sub_intent="chat",
+                retrieval="none",
+                confidence=0.95,
+                reason="纯寒暄快路径",
+                commerce_trigger="none",
             )
-            keyword_result = _keyword_result(evidence)
-            # 先回写步骤描述，再发分类结论：`classify` 事件是这一阶段的收尾，
-            # 之后不该再冒出一条阶段事件。
             await self._emit_classify_step(
-                queue, method="keyword", result=keyword_result, display=display
+                queue, method="keyword", result=small_talk_result
             )
             await queue.emit(EventType.CLASSIFY, {
-                **evidence,
-                **display,
-                "method": "keyword"
+                "route": small_talk_result.route,
+                "intent": small_talk_result.intent,
+                "sub_intent": small_talk_result.sub_intent,
+                "retrieval": small_talk_result.retrieval,
+                "confidence": small_talk_result.confidence,
+                "reason": small_talk_result.reason,
+                "commerce_trigger": "none",
+                "trigger_reason": "",
+                "method": "keyword",
             }, step="classify")
-            return keyword_result
+            return small_talk_result
 
         context_fallback = self._context_fallback(message, previous)
         if context_fallback:
-            await queue.emit_thinking(
-                f"关键词层未定案（{brief or '无命中'}），沿用上一轮意图",
-                step="classify",
-            )
+            await queue.emit_thinking("延续上一轮意图", step="classify")
             await self._emit_classify_step(
-                queue, method="context", result=context_fallback, display=display
+                queue, method="context", result=context_fallback
             )
             await queue.emit(EventType.CLASSIFY, {
                 "route": context_fallback.route,
@@ -1082,14 +1108,15 @@ class UnifiedClassifier:
                 "retrieval": context_fallback.retrieval,
                 "confidence": context_fallback.confidence,
                 "reason": context_fallback.reason,
+                "commerce_trigger": context_fallback.commerce_trigger,
+                "trigger_reason": context_fallback.trigger_reason,
                 "method": "context",
-                **display,
             }, step="classify")
             return context_fallback
 
-        # 第二层：小模型流式判断。
+        # 全量小模型语义分诊。
         await queue.emit_thinking(
-            f"🧠 小模型正在分析您的需求...（关键词层：{brief or '无命中'}）",
+            "🧠 小模型正在做语义分诊与商品触发评估...",
             step="classify",
         )
 
@@ -1102,10 +1129,7 @@ class UnifiedClassifier:
                 structured_result = await self.chain.ainvoke({
                     "message": message,
                     "context": self._format_context(history),
-                    # 提示词里有 {extra_intents}，漏传就等于每次分类都 KeyError；
-                    # 流式这条路径一直没传，凡是"关键词没命中"的消息都只能走兜底。
                     "extra_intents": _extra_intents_text(),
-                    "keyword_hint": _keyword_hint(evidence),
                 })
                 measurement.add_attributes(extract_model_usage(structured_result))
 
@@ -1165,9 +1189,9 @@ class UnifiedClassifier:
                 "retrieval": result.retrieval,
                 "confidence": result.confidence,
                 "reason": result.reason,
+                "commerce_trigger": result.commerce_trigger,
+                "trigger_reason": result.trigger_reason,
                 "method": method,
-                "strength": "weak" if evidence else "none",
-                **display,
             }
             if len(result.effective_intents) > 1:
                 classification_payload.update({
@@ -1176,7 +1200,7 @@ class UnifiedClassifier:
                     "primary_intent": result.intent,
                 })
             await self._emit_classify_step(
-                queue, method=method, result=result, display=display
+                queue, method=method, result=result
             )
             await queue.emit(EventType.CLASSIFY, classification_payload, step="classify")
 

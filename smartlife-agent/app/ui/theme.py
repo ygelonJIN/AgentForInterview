@@ -1964,6 +1964,15 @@ def _timeline_block_html(block: Dict[str, Any]) -> str:
 
 
 def _cards_block_html(block: Dict[str, Any]) -> str:
+    badge_styles = {
+        "exact": "background:#e6f4f1;color:#0f766e;border:1px solid #99f6e4;",
+        "substitute": "background:#fef3c7;color:#b45309;border:1px solid #fcd34d;",
+        "no_match": "background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;",
+    }
+    alert_styles = {
+        "substitute": "background:#fffbeb;color:#92400e;border-left:3px solid #d97706;",
+        "no_match": "background:#f8fafc;color:#334155;border-left:3px solid #64748b;",
+    }
     cards = []
     for item in block.get("items") or []:
         tags = "".join(
@@ -1971,13 +1980,30 @@ def _cards_block_html(block: Dict[str, Any]) -> str:
             for tag in item.get("tags") or []
         )
         note = f'<div class="sl-good-note">{_e(item["note"])}</div>' if item.get("note") else ""
+        status = str(item.get("status") or "")
+        badge_text = str(item.get("badge") or "")
+        badge_html = ""
+        if badge_text:
+            bstyle = badge_styles.get(status, badge_styles["no_match"])
+            badge_html = (
+                f'<span style="display:inline-block;padding:1px 7px;border-radius:999px;'
+                f'font-size:11px;font-weight:600;margin-right:6px;{bstyle}">{_e(badge_text)}</span>'
+            )
+        alert_html = ""
+        if item.get("alert_note"):
+            astyle = alert_styles.get(status, alert_styles["no_match"])
+            alert_html = (
+                f'<div style="margin:6px 0;padding:6px 10px;border-radius:4px;'
+                f'font-size:12px;line-height:1.45;{astyle}">{_e(item["alert_note"])}</div>'
+            )
         cards.append(
             '<div class="sl-good">'
             '<div class="sl-good-head">'
-            f'<span class="sl-good-kicker">{_e(item.get("kicker") or "")}</span>'
+            f'<span class="sl-good-kicker">{badge_html}{_e(item.get("kicker") or "")}</span>'
             f'<span class="sl-good-price">{_e(item.get("price") or "")}</span></div>'
             f'<div class="sl-good-name">{_e(item.get("name") or "")}</div>'
             f"{note}"
+            f"{alert_html}"
             f'<div class="sl-good-tags">{tags}</div></div>'
         )
     if not cards:

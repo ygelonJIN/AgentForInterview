@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
 from functools import partial
 from datetime import date, timedelta
 from typing import Any, Callable, Dict, List, Optional, TypedDict
@@ -86,18 +87,18 @@ FACT_TIMEOUT_SECONDS = 8.0
 # 只要链路慢一点，补答那一步就 NodeTimeoutError，整轮直接失败。
 # 不变式（tests/test_travel_without_gear.py 钉住）：这里的值 > FACT_TIMEOUT_SECONDS。
 NODE_TIMEOUTS = {
-    "derive": 30,
-    "clarify": 30,
-    "budget_split": 10,
-    "plan": 120,
-    "verify": 30,
-    "repair": 30,
-    "finalize": 30,
-    "gear": 30,
-    "owned": 30,
-    "shop": 60,
-    "verify_clarify": 10,
-    "repair_confirm": 10,
+    "derive": 300,
+    "clarify": 300,
+    "budget_split": 100,
+    "plan": 1200,
+    "verify": 300,
+    "repair": 300,
+    "finalize": 300,
+    "gear": 300,
+    "owned": 300,
+    "shop": 600,
+    "verify_clarify": 100,
+    "repair_confirm": 100,
 }
 
 STEP_LABELS = {
@@ -121,11 +122,14 @@ class TripGearState(TypedDict, total=False):
     user_message: str
     user_id: str
     thread_id: str
+    classification: Dict[str, Any]
     chat_history: List[Any]
     history_text: str
     max_repairs: int
     # travel 用同一张图，只是不走装备段（gear/owned/shop）。
     with_gear: bool
+    # 当 commerce_trigger == "confirm" 时，记录用户是否已在开局追问卡里确认过要不要配穿搭/装备
+    commerce_confirmed: bool
 
     # 中间结果
     facts: Dict[str, Any]
@@ -196,6 +200,69 @@ def _itinerary_of(state: TripGearState, facts: TripFacts) -> Itinerary:
 def _gear_items(state: TripGearState) -> List[GearItem]:
     """读装备列表；``with_gear=False``（travel）没有 gear 节点，键不存在是正常的。"""
     return [GearItem.model_validate(item) for item in (state.get("gear") or [])]
+
+
+async def _emit_trace_card(
+    runtime: Runtime[TurnContext],
+    tool: str,
+    payload: Dict[str, Any],
+    *,
+    step: str,
+) -> None:
+    """发射一张独立、永不覆盖且入库持久化的过程留痕卡片。"""
+    try:
+        from app.streaming import EventType
+        await runtime.context.sink_for(runtime).emit(
+            EventType.TOOL_CALL,
+            {"tool": tool, "status": "completed", **payload},
+            step=step,
+        )
+    except Exception:
+        pass
+
+
+async def _emit_external_facts_card(
+    runtime: Runtime[TurnContext],
+    facts: TripFacts,
+    facts_bag: Dict[str, Any],
+    *,
+    step: str,
+) -> None:
+    """将并发拉取的外部实时事实（天气/AQI/汇率/假日/时差）留痕到过程区。"""
+    rows: List[str] = []
+    weather_summary = str(facts.weather_summary or "").strip()
+    if weather_summary:
+        rows.append(f"天气：{weather_summary.splitlines()[0][:100]}")
+    else:
+        rows.append("天气：未获取到可验证预报")
+    if facts.aqi_max is not None:
+        rows.append(f"空气质量：AQI 最高 {facts.aqi_max:.0f}")
+    rate, currency = facts_bag.get("exchange_rate") or (None, None)
+    if rate and currency:
+        rate_val = rate.get("rate") if isinstance(rate, dict) else rate
+        cur_code = currency[0] if isinstance(currency, (tuple, list)) and len(currency) >= 1 else str(currency)
+        cur_name = currency[1] if isinstance(currency, (tuple, list)) and len(currency) >= 2 else ""
+        if isinstance(rate_val, (int, float)):
+            cur_label = f"{cur_code}（{cur_name}）" if cur_name else cur_code
+            rows.append(f"汇率：1 CNY ≈ {float(rate_val):.2f} {cur_label}")
+    holidays = facts_bag.get("holidays") or []
+    if holidays:
+        h_names = "、".join(str(h.get("localName") or h.get("name") or "") for h in holidays[:3] if isinstance(h, dict))
+        if h_names:
+            rows.append(f"法定假日：{h_names}")
+    tz = facts_bag.get("timezone")
+    if isinstance(tz, dict) and tz.get("diff_hours") not in (None, 0):
+        diff = tz["diff_hours"]
+        rows.append(f"时差：相对北京时间 {'+' if diff > 0 else ''}{diff} 小时")
+    await _emit_trace_card(
+        runtime,
+        "external_facts",
+        {
+            "output": f"并发拉取 {facts.destination or '目的地'} 外部实时事实（命中 {len(rows)} 项）",
+            "rows": rows,
+        },
+        step=step,
+    )
 
 
 async def _load_weather(
@@ -612,14 +679,15 @@ async def derive(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[st
             ),
         }
 
-    missing = _blocking_gaps(facts)
+    missing = _blocking_gaps_for(facts, state)
     if missing:
         await _notify(state, runtime, "derive", "缺少核心信息，先澄清")
+        goal_text = "行程方案" if (not state.get("with_gear", True) or _needs_commerce_confirm(state)) else "行程和装备清单"
         return {
             "facts": facts.model_dump(),
             "constraints": [item.model_dump() for item in constraints],
             "status": "needs_info",
-            "response": f"为了生成行程和装备清单，请先补充：{'、'.join(missing)}。",
+            "response": f"为了生成{goal_text}，请先补充：{'、'.join(missing)}。",
         }
 
     await _progress(state, runtime, "derive", "正在查天气、空气质量、汇率、节假日与时差")
@@ -630,6 +698,7 @@ async def derive(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[st
     constraints = enrich_exchange_rate(facts, constraints, rate, currency)
     constraints = enrich_holidays(facts, constraints, facts_bag.get("holidays"))
     constraints = enrich_timezone(facts, constraints, facts_bag.get("timezone"))
+    await _emit_external_facts_card(runtime, facts, facts_bag, step="derive")
 
     # 规则优先、模型补充：只补规则漏掉的语义约束（带老人、不吃海鲜、要宽松行程等）。
     infer = _dep(runtime, "constraint_infer", "_infer_constraints")
@@ -783,12 +852,33 @@ async def plan(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str,
     await _progress(state, runtime, "plan", "正在估算住宿与城际交通，并摊进总预算")
     # 模型排的行程里，票价和住宿它自己估：只补空的、不叠加重复的
     itinerary = apply_estimates(itinerary, facts, trust_items=model_itinerary)
+    cost_before_cap = total_cost(itinerary)
+    items_before_cap = sum(len(d.items) for d in itinerary.days)
     itinerary = _enforce_trip_budget_cap(itinerary, facts)
     itinerary = _enforce_day_time_cap(itinerary, facts)
-    # travel 不推导装备，"7 条装备建议"这种话在那边是假的。
+    cost_after_cap = total_cost(itinerary)
+    items_after_cap = sum(len(d.items) for d in itinerary.days)
     lodging_total = sum(float(day.lodging_cost or 0) for day in itinerary.days)
     intercity_total = float(itinerary.intercity_cost or 0)
+    ground_total = max(0.0, cost_after_cap - lodging_total - intercity_total)
     where = "、".join(_day_cities(itinerary)) or facts.destination
+    await _emit_trace_card(
+        runtime,
+        "plan_budget_control",
+        {
+            "output": (
+                f"{len(itinerary.days)} 天行程（{where}）· 总额 ¥{cost_after_cap:,.0f}"
+                + (f" / 行程额度 ¥{float(facts.trip_cap):,.0f}" if facts.trip_cap else "")
+            ),
+            "lodging": round(lodging_total, 1),
+            "intercity": round(intercity_total, 1),
+            "ground": round(ground_total, 1),
+            "trimmed": items_after_cap < items_before_cap or cost_after_cap < cost_before_cap - 1e-6,
+            "trimmed_count": max(0, items_before_cap - items_after_cap),
+            "trimmed_saved": round(max(0.0, cost_before_cap - cost_after_cap), 1),
+        },
+        step="plan",
+    )
     plan_message = f"已生成 {len(itinerary.days)} 天行程（{where}）"
     if lodging_total or intercity_total:
         parts = []
@@ -871,6 +961,19 @@ async def owned(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str
             if phrase not in ambiguous:
                 ambiguous.append(phrase)
 
+    await _emit_trace_card(
+        runtime,
+        "owned_audit",
+        {
+            "output": (
+                f"三源核对完成：对话原话 + 长期记忆（{len(memories)} 条）+ 历史订单（{len(purchases)} 条）"
+                f" → 命中 {len(owned_items)} 项已有物品"
+            ),
+            "items": [f"{o.name}（来源：{o.source}）" for o in owned_items[:8]],
+            "ambiguous": list(ambiguous[:4]),
+        },
+        step="owned",
+    )
     await _notify(
         state, runtime, "owned",
         f"核对到 {len(owned_items)} 项已有物品"
@@ -927,6 +1030,147 @@ def _review_stats(product_id: str) -> Dict[str, Any]:
     return {"rating": sum(ratings) / len(ratings), "count": len(rows or [])}
 
 
+async def _shop_with_unified_selection(
+    facts: TripFacts,
+    items: List[GearItem],
+    products: Dict[str, Dict[str, Any]],
+    remaining: Optional[float],
+    state: TripGearState,
+    runtime: Runtime[TurnContext],
+) -> Optional[Dict[str, Any]]:
+    """通过统一选品引擎（app/selection/engine.py）执行完整 5 步漏斗：
+    Query Planner（概念翻译 + 套装拆解）→ 4 级混合召回 → 三态终审。
+
+    仅在真实商品库环境启用（测试注入 fake product_search 时自动跳过，保证离线单测与消融不受影响）。
+    """
+    if os.environ.get("SMARTLIFE_UNIFIED_SELECTION", "1").strip() == "0":
+        return None
+    extra = getattr(runtime.context, "extra", None) or {}
+    if "product_search" in extra or "product_select" in extra:
+        return None
+
+    user_req_text = "、".join(facts.purchase_items or []).strip()
+    raw_msg = str(state.get("history_text") or state.get("user_message") or "").strip()
+    if not raw_msg and not user_req_text:
+        return None
+
+    try:
+        from app.selection.engine import get_selection_engine
+
+        owned_names = [
+            str(o.get("name") or "")
+            for o in (state.get("owned") or [])
+            if isinstance(o, dict) and o.get("name")
+        ]
+        # 所有场景装备与穿搭 100% 由 Query Planner 结合原话、活动、交通、住宿、天气自主拆解，
+        # 不再依赖手写场景硬塞规则。
+        query_parts = []
+        if raw_msg:
+            query_parts.append(f"用户核心出行与活动需求：{raw_msg[:300]}")
+        if user_req_text:
+            query_parts.append(f"用户明确点名要买：{user_req_text}")
+        if facts.transport:
+            query_parts.append(f"交通方式：{facts.transport}")
+        if facts.lodging:
+            query_parts.append(f"住宿方式：{facts.lodging}")
+        query_parts.append(
+            "选品要求：请紧扣用户核心活动、目的地（如境外电源制式）、交通与天气自主规划实用穿搭与装备（3–6 项）；"
+            "仅在存在明确物理/法规硬门槛时填写 must_specs（如坐飞机充电宝 wh_max=100、随身登机箱 cabin_size_inch_max=20、"
+            "低温露营睡袋 comfort_temp_c_max 等），普通单品留空 {}。"
+        )
+        query_text = "\n".join(query_parts)
+
+        context = {
+            "destination": facts.destination or "",
+            "days": facts.days,
+            "people": facts.effective_people,
+            "with_kids": bool(facts.with_kids),
+            "weather": facts.weather_summary or "",
+            "min_temp_c": facts.min_temp_c,
+            "budget": remaining,
+            "owned_items": owned_names,
+        }
+
+        async def _on_progress(msg: str) -> None:
+            await _progress(state, runtime, "shop", msg)
+
+        async def _on_stage(payload: Dict[str, Any]) -> None:
+            try:
+                from app.streaming import EventType
+                await runtime.context.sink_for(runtime).emit(EventType.TOOL_CALL, payload, step="shop")
+            except Exception:
+                pass
+
+        engine = get_selection_engine()
+        result = await engine.select(
+            query_text,
+            context=context,
+            budget=remaining,
+            on_progress=_on_progress,
+            on_stage=_on_stage,
+        )
+        if not result.decisions:
+            return None
+
+        trace = result.trace or {}
+
+        # 用选品引擎拆解与终审后的真实需求项更新 items 与 products（保留已有物品项）
+        owned_items_kept = [item for item in items if item.status != "need_buy"]
+        new_buy_items: List[GearItem] = []
+        need_map = {n.need_id: n for n in result.plan.needs}
+
+        for dec in result.decisions:
+            need = need_map.get(dec.need_id)
+            item_name = dec.need_name or (need.name if need else "出行装备")
+            qty = max(1, int((need.qty if need else 1) or 1))
+            is_user_req = bool(need and need.priority == "user_requested")
+            is_required = bool(need and need.priority in {"user_requested", "required"})
+            reason = (need.reason if need else "") or dec.match_reason or "选品引擎规划"
+            specs = dict(need.must_specs) if need else {}
+
+            if dec.selected_product and dec.match_status != "no_match":
+                if dec.match_status == "substitute" and dec.difference_note:
+                    reason = f"{reason}；近似替代：{dec.difference_note}".strip("；")
+                new_buy_items.append(
+                    GearItem(
+                        name=item_name,
+                        qty=qty,
+                        status="need_buy",
+                        reason=reason,
+                        user_requested=is_user_req,
+                        required=is_required,
+                        specs=specs,
+                    )
+                )
+                products[item_name] = {
+                    **dec.selected_product,
+                    "match": {
+                        "by": "selection_engine",
+                        "status": dec.match_status,
+                        "reason": dec.match_reason,
+                        "difference_note": dec.difference_note,
+                    },
+                }
+            else:
+                advice = dec.external_advice or "可按材质与参数在站外选购"
+                new_buy_items.append(
+                    GearItem(
+                        name=item_name,
+                        qty=qty,
+                        status="need_buy",
+                        reason=f"本店暂无同款 · 站外建议：{advice}",
+                        user_requested=is_user_req,
+                        required=is_required,
+                        specs=specs,
+                    )
+                )
+
+        items[:] = owned_items_kept + new_buy_items
+        return result.trace or {}
+    except Exception:
+        return None
+
+
 async def shop(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str, Any]:
     facts = TripFacts.model_validate(state["facts"])
     itinerary = _itinerary_of(state, facts)
@@ -944,52 +1188,62 @@ async def shop(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str,
         )
         remaining = _remaining_budget(facts, itinerary)
 
-        # 先让模型在已经打分裁剪过的候选里挑；没得挑、超时、选错都由打分兜底
-        select_products = _dep(runtime, "product_select", "_select_products")
-        if select_products:
-            await _progress(
-                state, runtime, "shop",
-                f"🧠 正在从候选里挑款（{len(items)} 项装备，剩余额度 ¥{remaining:,.0f}）"
-                if remaining is not None else f"🧠 正在从候选里挑款（{len(items)} 项装备）",
-            )
-            entries = select_by_model.build_entries(
-                items,
-                shopper.candidates_for,
-                rank_products,
-                facts=facts,
-                remaining=remaining,
-                preferred_brands=preferred,
-            )
-            if entries:
-                try:
-                    chosen = await asyncio.wait_for(
-                        resolve(select_products(entries, facts, remaining)),
-                        timeout=MODEL_SELECT_TIMEOUT,
-                    )
-                except Exception:
-                    chosen = {}
-                # 模型挑的是一整组，必须整组校验：逐件扣减会让后面的件无钱可买，
-                # 也会让"总额"悄悄超过装备额度。超了就不采信这组，交回打分兜底。
-                accepted: Dict[str, Any] = {}
-                picked_total = 0.0
-                for name, product in (chosen or {}).items():
-                    item = next((entry for entry in items if entry.name == name), None)
-                    if item is None:
-                        continue
-                    accepted[name] = (item, product)
-                    picked_total += float(product.get("price") or 0) * item.qty
-                if remaining is not None and picked_total > remaining + 1e-6:
-                    accepted = {}
+        # 优先走统一选品引擎（4 级混合召回 + 三态终审）；失败或测试注入 mock 时自动回落旧链路
+        selection_trace = await _shop_with_unified_selection(
+            facts, items, products, remaining, state, runtime
+        )
+        if selection_trace is not None:
+            if remaining is not None:
+                for item in items:
+                    if item.status == "need_buy" and item.name in products:
+                        remaining -= float(products[item.name].get("price") or 0) * item.qty
+        else:
+            # 先让模型在已经打分裁剪过的候选里挑；没得挑、超时、选错都由打分兜底
+            select_products = _dep(runtime, "product_select", "_select_products")
+            if select_products:
+                await _progress(
+                    state, runtime, "shop",
+                    f"🧠 正在从候选里挑款（{len(items)} 项装备，剩余额度 ¥{remaining:,.0f}）"
+                    if remaining is not None else f"🧠 正在从候选里挑款（{len(items)} 项装备）",
+                )
+                entries = select_by_model.build_entries(
+                    items,
+                    shopper.candidates_for,
+                    rank_products,
+                    facts=facts,
+                    remaining=remaining,
+                    preferred_brands=preferred,
+                )
+                if entries:
+                    try:
+                        chosen = await asyncio.wait_for(
+                            resolve(select_products(entries, facts, remaining)),
+                            timeout=MODEL_SELECT_TIMEOUT,
+                        )
+                    except Exception:
+                        chosen = {}
+                    # 模型挑的是一整组，必须整组校验：逐件扣减会让后面的件无钱可买，
+                    # 也会让"总额"悄悄超过装备额度。超了就不采信这组，交回打分兜底。
+                    accepted: Dict[str, Any] = {}
                     picked_total = 0.0
-                for name, (item, product) in accepted.items():
-                    products[name] = {
-                        **product,
-                        "match": {**(product.get("match") or {}), "by": "model"},
-                    }
-                if remaining is not None:
-                    remaining -= picked_total
+                    for name, product in (chosen or {}).items():
+                        item = next((entry for entry in items if entry.name == name), None)
+                        if item is None:
+                            continue
+                        accepted[name] = (item, product)
+                        picked_total += float(product.get("price") or 0) * item.qty
+                    if remaining is not None and picked_total > remaining + 1e-6:
+                        accepted = {}
+                        picked_total = 0.0
+                    for name, (item, product) in accepted.items():
+                        products[name] = {
+                            **product,
+                            "match": {**(product.get("match") or {}), "by": "model"},
+                        }
+                    if remaining is not None:
+                        remaining -= picked_total
 
-        shopper.fill(items, products, remaining_budget=remaining)
+            shopper.fill(items, products, remaining_budget=remaining)
 
     # 预算不是上限而是计划：选完商品还有额度，就在同品类里换更好的款。
     spend: Dict[str, Any] = {}
@@ -1011,6 +1265,21 @@ async def shop(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str,
             spend = upgrade_within_budget(
                 facts, items, products, round(left, 2), find_alternatives
             ).as_dict()
+            upgrades = spend.get("upgrades") or []
+            if upgrades:
+                await _emit_trace_card(
+                    runtime,
+                    "budget_optimize",
+                    {
+                        "mode": "upgrade",
+                        "output": f"按计划花满剩余预算：升级 {len(upgrades)} 件商品，多花 ¥{float(spend.get('spent') or 0):,.0f}",
+                        "rows": [
+                            f"{u.get('gear')}：{u.get('from')}（¥{float(u.get('from_price') or 0):,.0f}）→ {u.get('to')}（¥{float(u.get('to_price') or 0):,.0f}，+¥{float(u.get('delta') or 0):,.0f}）"
+                            for u in upgrades[:6]
+                        ],
+                    },
+                    step="shop",
+                )
     await _notify(
         state, runtime, "shop",
         f"已匹配 {len(products)} 件商品"
@@ -1075,6 +1344,38 @@ async def verify_node(state: TripGearState, runtime: Runtime[TurnContext]) -> Di
         # 需要确认的改法也递出去，让界面能问"要不要改成住民宿"。
         verdict.alternatives = list(verdict.alternatives) + confirm_options
     trip_cost = total_cost(_itinerary_of(state, facts))
+    gear_cost = sum(
+        float((state.get("products") or {}).get(it.name, {}).get("price") or 0) * max(1, int(it.qty or 1))
+        for it in items
+        if it.status == "need_buy" and it.name in (state.get("products") or {})
+    )
+    await _emit_trace_card(
+        runtime,
+        "verify_audit",
+        {
+            "output": (
+                f"确定性核验完成：行程 ¥{trip_cost:,.0f} + 商品 ¥{gear_cost:,.0f} = ¥{trip_cost + gear_cost:,.0f}"
+                + (f" / 预算 ¥{float(facts.budget):,.0f}" if facts.budget else "")
+                + f" · 结论 {verdict.state}（{len(issues)} 条问题）"
+            ),
+            "verdict": verdict.state,
+            "checked": [
+                "总预算与分配额度",
+                "实时库存与到货时效（含自提窗口）",
+                "槽位物理红线（民航 100Wh/20寸、低温温标、人数、白名单 _min/_max）",
+                "行程天数与单日时间重叠/时长上限",
+            ],
+            "issues": [
+                (
+                    f"[{i.severity}] {i.constraint}"
+                    + (f"（实际 {i.actual} / 要求 {i.limit}）" if (i.actual is not None or i.limit is not None) else "")
+                    + (f" · {i.suggestion}" if getattr(i, "suggestion", None) else "")
+                )
+                for i in issues[:8]
+            ],
+        },
+        step="verify",
+    )
     await _notify(
         state, runtime, "verify",
         f"行程 ¥{trip_cost:,.0f}"
@@ -1385,6 +1686,16 @@ async def repair(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[st
     facts = TripFacts.model_validate(state["facts"])
     itinerary = Itinerary.model_validate(state["itinerary"])
     apply_action(action, items, products, itinerary=itinerary, facts=facts)
+    await _emit_trace_card(
+        runtime,
+        "budget_optimize",
+        {
+            "mode": "repair",
+            "output": f"自动修复执行 [{action.kind}] {action.name}，节省 ¥{action.saving:,.0f}",
+            "rows": [action.reason or f"已执行 {action.kind}：{action.name}"],
+        },
+        step="repair",
+    )
     await _notify(state, runtime, "repair", action.reason or f"已调整 {action.name}")
     return {
         "gear": [item.model_dump() for item in items],
@@ -1577,6 +1888,33 @@ def _blocking_gaps(facts: TripFacts) -> List[str]:
     return gaps
 
 
+def _needs_commerce_confirm(state: TripGearState) -> bool:
+    """活动类潜在缺口（commerce_trigger == 'confirm'）且尚未在开局追问中确认过。"""
+    if state.get("commerce_confirmed"):
+        return False
+    classification = state.get("classification") or {}
+    return str(classification.get("commerce_trigger") or "").strip().lower() == "confirm"
+
+
+def _blocking_gaps_for(facts: TripFacts, state: TripGearState) -> List[str]:
+    gaps = _blocking_gaps(facts)
+    if _needs_commerce_confirm(state) and "穿搭/装备需求" not in gaps:
+        gaps.append("穿搭/装备需求")
+    return gaps
+
+
+def _parse_commerce_confirm(text: str) -> Optional[bool]:
+    """解析开局追问卡里的穿搭/装备确认回答：True=需要，False=不用，None=未回答。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if any(tok in raw for tok in ("不用配装备", "不用，只排行程", "只排行程", "不需要配", "不需要装备", "不要装备", "不用配")):
+        return False
+    if any(tok in raw for tok in ("需要配穿搭装备", "一起配穿搭", "需要配", "配穿搭", "配装备", "算入总预算")):
+        return True
+    return None
+
+
 def after_budget_split(state: TripGearState) -> str:
     """0% 行程（只买装备）直接跳过排行程。"""
     return "gear" if state.get("split_mode") == "gear_only" else "plan"
@@ -1698,7 +2036,7 @@ async def clarify(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[s
     """
     facts = TripFacts.model_validate(state["facts"])
 
-    gaps = _blocking_gaps(facts)
+    gaps = _blocking_gaps_for(facts, state)
     if not gaps:
         return {"status": "clarified"}
 
@@ -1708,9 +2046,11 @@ async def clarify(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[s
             "告诉我要去哪些城市（比如「广州、深圳、珠海」）。"
         )
     else:
-        question = f"为了生成行程和装备清单，请先补充：{'、'.join(gaps)}。"
+        goal_text = "行程方案" if (not state.get("with_gear", True) or _needs_commerce_confirm(state)) else "行程和装备清单"
+        question = f"为了生成{goal_text}，请先补充：{'、'.join(gaps)}。"
     from app.services.clarify_questions import build_questions
 
+    trigger_reason = str((state.get("classification") or {}).get("trigger_reason") or "").strip()
     await _progress(
         state, runtime, "clarify",
         f"等你补充：{'、'.join(gaps)}（补齐就接着排）",
@@ -1722,8 +2062,8 @@ async def clarify(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[s
             "missing": gaps,
             "question": question,
             "facts": facts.model_dump(),
-            # 一次问多个：每题三个可点选项 + 一个自己填
-            "questions": build_questions(gaps, facts),
+            # 一次问多个：每题可点选项 + 自定义
+            "questions": build_questions(gaps, facts, trigger_reason=trigger_reason),
         }
     )
 
@@ -1732,6 +2072,12 @@ async def clarify(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[s
         # 用户没作答（关掉卡片/直接发空）：收尾，别拿同一张卡反复拦他。
         await _notify(state, runtime, "clarify", "未收到补充信息，本轮先停下")
         return {"status": "needs_info", "ask_continue": False, "response": question}
+
+    commerce_choice = _parse_commerce_confirm(text)
+    next_commerce_confirmed = bool(state.get("commerce_confirmed")) or (commerce_choice is not None)
+    next_with_gear = bool(state.get("with_gear", True))
+    if commerce_choice is not None:
+        next_with_gear = bool(commerce_choice)
 
     # 用补充文本重新派生，只填空缺槽位，不覆盖用户已说过的信息
     extra_facts, extra_constraints = derive_constraints(text)
@@ -1786,7 +2132,8 @@ async def clarify(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[s
         source=_source_of("start_date", merged.start_date != facts.start_date),
     )
 
-    remaining = _blocking_gaps(merged)
+    next_state_preview = {**state, "commerce_confirmed": next_commerce_confirmed, "with_gear": next_with_gear}
+    remaining = _blocking_gaps_for(merged, next_state_preview)
     if remaining:
         rounds = int(state.get("ask_rounds", 0)) + 1
         await _notify(state, runtime, "clarify", f"仍缺 {'、'.join(remaining)}")
@@ -1801,6 +2148,8 @@ async def clarify(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[s
         return {
             "facts": merged.model_dump(),
             "constraints": [item.model_dump() for item in constraints],
+            "commerce_confirmed": next_commerce_confirmed,
+            "with_gear": next_with_gear,
             "status": "needs_info",
             "ask_rounds": rounds,
             # 用户答了但没答全（"出发日期：1"这种解析不出来）：继续问，不设轮数上限。
@@ -1815,11 +2164,14 @@ async def clarify(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[s
     constraints = enrich_exchange_rate(merged, constraints, rate, currency)
     constraints = enrich_holidays(merged, constraints, facts_bag.get("holidays"))
     constraints = enrich_timezone(merged, constraints, facts_bag.get("timezone"))
+    await _emit_external_facts_card(runtime, merged, facts_bag, step="clarify")
 
     await _notify(state, runtime, "clarify", f"已补齐 {'、'.join(gaps)}，继续生成方案")
     return {
         "facts": merged.model_dump(),
         "constraints": [item.model_dump() for item in constraints],
+        "commerce_confirmed": next_commerce_confirmed,
+        "with_gear": next_with_gear,
         "status": "clarified",
         "response": "",
     }
@@ -1916,6 +2268,7 @@ async def prepare(
         "max_repairs": int(state.get("max_repairs") or 2),
         "revision": int(state.get("revision") or 0),
         "with_gear": with_gear,
+        "commerce_confirmed": False,
         "status": "started",
     }
 

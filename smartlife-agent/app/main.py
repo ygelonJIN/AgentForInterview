@@ -1050,7 +1050,7 @@ def _keyword_hits_html(data):
     }.get(strength)
     if badge is None and strength == "none":
         badge = (
-            ("有命中但不够定案 · 交小模型", "muted")
+            ("关键词参考 · 全量交小模型分诊", "muted")
             if has_hits else ("未命中 · 交小模型", "muted")
         )
     lead = (
@@ -1119,6 +1119,18 @@ def _fmt_event_html(evt, live_action=""):
         method = describe_classification_method(data.get("method", ""))
         hits_html = _keyword_hits_html(data)
         scores_html = _keyword_scores_html(data)
+        trigger_raw = str(data.get("commerce_trigger") or "").strip().lower()
+        trigger_labels = {
+            "explicit": "显式购买",
+            "confirm": "被动确认",
+            "none": "不触发",
+        }
+        trigger_reason = str(data.get("trigger_reason") or "").strip()
+        trigger_html = ""
+        if trigger_raw in trigger_labels:
+            t_label = trigger_labels[trigger_raw]
+            t_extra = f"（{_esc(trigger_reason)}）" if trigger_reason else ""
+            trigger_html = f"商品触发 {_esc(t_label)}{t_extra}<br>"
         return (
             '<div class="process-card completed">'
             '<div class="process-head">'
@@ -1127,7 +1139,7 @@ def _fmt_event_html(evt, live_action=""):
             f'<div class="process-copy">意图 {_esc(agent)} · 策略 {_esc(route)}<br>'
             f'检索 {_esc(retr_text)} · 子意图 {_esc(sub)}<br>'
             f'判定 {_esc(method)} · 置信度 {_esc(conf)}<br>'
-            f'{hits_html}{scores_html}'
+            f'{trigger_html}'
             f'理由 {_esc(reason)}</div></div>'
         )
     if et == "step":
@@ -1168,6 +1180,219 @@ def _fmt_event_html(evt, live_action=""):
         tag = _state_tag(state_label, tone)
         tool_output = (data.get("output", "") or "").replace("\n", " ").strip()
         output_html = f"<br>{_esc(tool_output)}" if tool_output else ""
+        if tn == "external_facts":
+            rows = data.get("rows") or []
+            ul = f"<ul style='margin:6px 0 0 16px;padding:0;font-size:12px;line-height:1.5'>{''.join(f'<li>{_esc(str(r))}</li>' for r in rows)}</ul>" if rows else ""
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                '<span class="process-title">外部实时事实拉取（天气 / AQI / 汇率 / 假日 / 时差）</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">{_esc(tool_output)}{ul}</div></div>'
+            )
+        if tn == "plan_budget_control":
+            lodging = data.get("lodging", 0)
+            intercity = data.get("intercity", 0)
+            ground = data.get("ground", 0)
+            trim_line = (
+                f"<br>硬上限裁减：已自动裁减 {int(data.get('trimmed_count') or 0)} 项（节省 ¥{float(data.get('trimmed_saved') or 0):,.0f}）"
+                if data.get("trimmed")
+                else "<br>硬上限检查：未超行程额度与单日时长上限，无需裁减"
+            )
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                '<span class="process-title">行程估算与预算/时长硬上限控制</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">{_esc(tool_output)}'
+                f'<br>构成：城际 ¥{float(intercity):,.0f} · 住宿 ¥{float(lodging):,.0f} · 地面活动 ¥{float(ground):,.0f}'
+                f'{trim_line}</div></div>'
+            )
+        if tn == "owned_audit":
+            items = data.get("items") or []
+            amb = data.get("ambiguous") or []
+            ul = f"<ul style='margin:6px 0 0 16px;padding:0;font-size:12px;line-height:1.5'>{''.join(f'<li>{_esc(str(i))}</li>' for i in items)}</ul>" if items else ""
+            amb_line = f"<br><span style='opacity:.82'>待确认模糊表述：{_esc('、'.join(str(a) for a in amb))}</span>" if amb else ""
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                '<span class="process-title">已有物品三源核对（对话 + 长期记忆 + 历史订单）</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">{_esc(tool_output)}{ul}{amb_line}</div></div>'
+            )
+        if tn == "verify_audit":
+            checked = data.get("checked") or []
+            issues = data.get("issues") or []
+            chk_line = f"<br><span style='opacity:.82'>核验维度：{_esc(' · '.join(str(c) for c in checked))}</span>" if checked else ""
+            iss_html = (
+                f"<ul style='margin:6px 0 0 16px;padding:0;font-size:12px;line-height:1.5'>{''.join(f'<li>{_esc(str(i))}</li>' for i in issues)}</ul>"
+                if issues
+                else "<br>硬约束核验：全部通过，无冲突"
+            )
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                '<span class="process-title">确定性硬约束与槽位红线核验</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">{_esc(tool_output)}{chk_line}{iss_html}</div></div>'
+            )
+        if tn == "budget_optimize":
+            mode_title = "预算余额自动升级" if data.get("mode") == "upgrade" else "预算超支自动修复"
+            rows = data.get("rows") or []
+            ul = f"<ul style='margin:6px 0 0 16px;padding:0;font-size:12px;line-height:1.5'>{''.join(f'<li>{_esc(str(r))}</li>' for r in rows)}</ul>" if rows else ""
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                f'<span class="process-title">{mode_title}</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">{_esc(tool_output)}{ul}</div></div>'
+            )
+        if tn == "agent_route":
+            target = _esc(str(data.get("target") or ""))
+            data_path = _esc(str(data.get("data_path") or ""))
+            trig = _esc(str(data.get("trigger") or ""))
+            trig_reason = _esc(str(data.get("trigger_reason") or ""))
+            trig_line = f"<br>商品触发：{trig}" + (f"（{trig_reason}）" if trig_reason else "")
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                '<span class="process-title">Agent 路由与数据通路决策</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">分派目标：<b>{target}</b>'
+                f'<br>数据通路：{data_path}{trig_line}</div></div>'
+            )
+        if tn == "selection_planner":
+            rows = data.get("rows") or []
+            items_html = []
+            for r in rows[:10]:
+                nm = _esc(str(r.get("need_name") or ""))
+                eq = _esc(" / ".join(str(x) for x in (r.get("exact_queries") or [])))
+                rq = _esc(" / ".join(str(x) for x in (r.get("relaxed_queries") or [])))
+                specs = r.get("must_specs") or {}
+                spec_str = _esc(", ".join(f"{k}={v}" for k, v in specs.items())) if specs else "无物理红线"
+                items_html.append(
+                    f"<li><b>{nm}</b>（人群：{_esc(str(r.get('audience') or ''))}）"
+                    f"<br><span style='opacity:.82'>精确词：{eq or '—'}"
+                    f"{(' ｜ 放宽词：' + rq) if rq else ''} ｜ 红线：{spec_str}</span></li>"
+                )
+            ul_html = f"<ul style='margin:6px 0 0 16px;padding:0;font-size:12px;line-height:1.5'>{''.join(items_html)}</ul>" if items_html else ""
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                '<span class="process-title">选品 ① · Query Planner 需求拆解与物理翻译</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">{_esc(tool_output)}{ul_html}</div></div>'
+            )
+        if tn == "selection_recall":
+            rows = data.get("rows") or []
+            items_html = []
+            for r in rows[:10]:
+                nm = _esc(str(r.get("need_name") or ""))
+                vc = int(r.get("vec_count") or 0)
+                fc = int(r.get("fts_count") or 0)
+                rx = " · 已触发放宽补捞" if r.get("relaxed") else ""
+                items_html.append(
+                    f"<li><b>{nm}</b>：向量召回 {vc} 条 + SQLite FTS5 召回 {fc} 条{rx}</li>"
+                )
+            ul_html = f"<ul style='margin:6px 0 0 16px;padding:0;font-size:12px;line-height:1.5'>{''.join(items_html)}</ul>" if items_html else ""
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                '<span class="process-title">选品 ② · 双路混合召回（ChromaDB 向量 + SQLite FTS5 + SQL 硬过滤）</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">{_esc(tool_output)}{ul_html}</div></div>'
+            )
+        if tn == "selection_rerank":
+            weights_txt = _esc(str(data.get("rrf_weights") or "RRF = 1/(60+vec) + 1/(60+fts)"))
+            rows = data.get("rows") or []
+            items_html = []
+            for r in rows[:10]:
+                nm = _esc(str(r.get("need_name") or ""))
+                cands = r.get("top_candidates") or []
+                cand_strs = []
+                for c in cands[:3]:
+                    bits = []
+                    if c.get("vector_score") is not None:
+                        bits.append(f"向量{c['vector_score']}")
+                    if c.get("fts_rank") is not None:
+                        bits.append(f"FTS#{c['fts_rank']}")
+                    if c.get("rrf_score") is not None:
+                        bits.append(f"RRF {c['rrf_score']}")
+                    if c.get("rerank_score") is not None:
+                        bits.append(f"Rerank {c['rerank_score']}")
+                    cand_strs.append(f"{_esc(str(c.get('name') or ''))}（{'·'.join(bits)}）")
+                items_html.append(f"<li><b>{nm}</b> Top候选：{'；'.join(cand_strs) if cand_strs else '无候选'}</li>")
+            ul_html = f"<ul style='margin:6px 0 0 16px;padding:0;font-size:12px;line-height:1.5'>{''.join(items_html)}</ul>" if items_html else ""
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                '<span class="process-title">选品 ③ · RRF 1:1 融合去重 + SQL 回表 + Rerank 精排</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">{_esc(tool_output)}<br><span style="opacity:.8">公式：{weights_txt}</span>{ul_html}</div></div>'
+            )
+        if tn == "selection_judge":
+            rows = data.get("rows") or []
+            status_cn = {"exact": "精准命中", "substitute": "近似替代", "no_match": "本店暂无"}
+            items_html = []
+            for r in rows[:10]:
+                nm = _esc(str(r.get("need_name") or ""))
+                st = status_cn.get(str(r.get("match_status") or ""), str(r.get("match_status") or ""))
+                sel = _esc(str(r.get("selected_name") or "无匹配"))
+                rsn = _esc(str(r.get("reason") or "")[:90])
+                items_html.append(
+                    f"<li><b>{nm}</b> [{st}] → <b>{sel}</b>"
+                    f"{(f'<br><span style=\"opacity:.82\">依据：{rsn}</span>') if rsn else ''}</li>"
+                )
+            ul_html = f"<ul style='margin:6px 0 0 16px;padding:0;font-size:12px;line-height:1.5'>{''.join(items_html)}</ul>" if items_html else ""
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                '<span class="process-title">选品 ④ · 大模型三态终审结论</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">{_esc(tool_output)}{ul_html}</div></div>'
+            )
+        if tn == "unified_selection":
+            weights_txt = str(data.get("rrf_weights") or "向量 1:1 FTS5（k=60）")
+            item_traces = data.get("item_traces") or []
+            status_cn = {"exact": "精准", "substitute": "近似", "no_match": "暂无"}
+            rows_html = []
+            for it in item_traces[:8]:
+                nm = _esc(str(it.get("need_name") or ""))
+                qs = _esc(" / ".join(str(q) for q in (it.get("queries") or [])[:2]))
+                vc = int(it.get("vec_count") or 0)
+                fc = int(it.get("fts_count") or 0)
+                st = status_cn.get(str(it.get("match_status") or ""), str(it.get("match_status") or ""))
+                sel = _esc(str(it.get("selected_name") or "无匹配"))
+                score_bits = []
+                if it.get("vector_score") is not None:
+                    score_bits.append(f"向量 {it['vector_score']}")
+                if it.get("fts_rank") is not None:
+                    score_bits.append(f"FTS#{it['fts_rank']}")
+                if it.get("rrf_score") is not None:
+                    score_bits.append(f"RRF {it['rrf_score']}")
+                if it.get("rerank_score") is not None:
+                    score_bits.append(f"Rerank {it['rerank_score']}")
+                score_str = " · ".join(score_bits)
+                reason_str = _esc(str(it.get("reason") or "")[:60])
+                rows_html.append(
+                    f"<li><b>{nm}</b> [{st}] → {sel}"
+                    f"<br><span style='opacity:.82'>词：{qs or '—'} ｜ 召回 向量{vc}/FTS{fc}"
+                    f"{(' ｜ ' + score_str) if score_str else ''}"
+                    f"{(' ｜ ' + reason_str) if reason_str else ''}</span></li>"
+                )
+            detail_html = (
+                f"<ul style='margin:6px 0 0 16px;padding:0;font-size:12px;line-height:1.5'>{''.join(rows_html)}</ul>"
+                if rows_html else ""
+            )
+            return (
+                f'<div class="process-card {state_class}">'
+                '<div class="process-head">'
+                '<span class="process-title">统一选品引擎（混合召回 + RRF + Rerank + 三态终审）</span>'
+                f'{tag}</div>'
+                f'<div class="process-copy">{_esc(tool_output)}'
+                f'<br><span style="opacity:.8">权重口径：{_esc(weights_txt)}</span>'
+                f'{detail_html}</div></div>'
+            )
         if tn == "nl2sql":
             short_sql = ti if len(ti) <= 160 else ti[:160] + "…"
             action = "结构化查询已完成" if is_completed else "正在执行结构化查询"

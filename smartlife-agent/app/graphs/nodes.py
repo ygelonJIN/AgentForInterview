@@ -97,8 +97,50 @@ async def classify(state: TurnState, runtime: Runtime[TurnContext]) -> Dict[str,
             "retrieval": classification.retrieval,
             "confidence": classification.confidence,
             "reason": classification.reason,
+            "commerce_trigger": classification.commerce_trigger,
+            "trigger_reason": classification.trigger_reason,
             "method": "policy",
         }, step="classify")
+    # 发射 Agent 路由决策留痕卡片（持久事件，不消失、不覆盖）
+    preview_state = {**state, "classification": classification.model_dump()}
+    target_agent = route(preview_state)
+    agent_labels = {
+        "trip_gear": "行程 + 商品协同 Agent (trip_gear)",
+        "travel": "纯行程规划 Agent (travel)",
+        "shopping": "统一选品/购物 Agent (shopping)",
+        "customer_service": "客服售后 Agent (customer_service)",
+        "general": "通用问答 Agent (general)",
+    }
+    trigger_cn = {"explicit": "显式购买/装备", "confirm": "开局前置确认", "none": "不触发商品"}.get(
+        str(classification.commerce_trigger or "none"), "不触发商品"
+    )
+    if target_agent == "shopping":
+        from app.services.turn_services import _is_structured_sql_query
+        data_path = "NL2SQL（结构化统计/订单）" if _is_structured_sql_query(state["user_message"]) else "统一选品混合检索（ChromaDB 向量 + SQLite FTS5 + SQL 硬过滤）"
+    elif target_agent == "trip_gear":
+        data_path = "外部事实工具（天气/汇率/假日/场所）+ 统一选品混合检索（若启用装备）+ 确定性硬校验"
+    elif target_agent == "travel":
+        data_path = "外部事实工具（天气/汇率/假日/场所）+ 确定性行程校验（无商品选型）"
+    elif target_agent == "customer_service":
+        data_path = "NL2SQL（订单隔离查询）+ 文本 RAG（售后政策 FAQ）"
+    else:
+        data_path = "通用 ReAct 问答（按需工具）"
+    try:
+        await ctx.sink_for(runtime).emit(
+            EventType.TOOL_CALL,
+            {
+                "tool": "agent_route",
+                "status": "completed",
+                "target": agent_labels.get(target_agent, target_agent),
+                "trigger": trigger_cn,
+                "trigger_reason": str(classification.trigger_reason or ""),
+                "data_path": data_path,
+                "output": f"路由至 {agent_labels.get(target_agent, target_agent)} ｜ 数据通路：{data_path}",
+            },
+            step="classify",
+        )
+    except Exception:
+        pass
     return {
         "classification": classification.model_dump(),
         "agent_used": getattr(classification, "agent_label", classification.intent),
@@ -186,9 +228,16 @@ def _route_target(state: TurnState) -> str:
     intent = classification.get("intent", "general")
     route_name = classification.get("route", "react")
     intents = set(classification.get("intents") or [intent])
+    commerce_trigger = str(classification.get("commerce_trigger") or "none").strip().lower()
     message = str(state.get("user_message") or "")
 
+    # 被动确认（confirm）：活动有潜在场景缺口（如音乐节/演唱会），进统一行程图并在开局追问卡里
+    # 提前确认“是否顺便配穿搭/装备并算入预算”，点需要直接走预算切分与选品，点不用自动退化纯行程。
+    if commerce_trigger == "confirm" and (intent == "travel" or "travel" in intents):
+        return "trip_gear"
     if _is_gear_plan(classification) or _wants_gear(message):
+        return "trip_gear"
+    if commerce_trigger == "explicit" and (intent == "travel" or "travel" in intents):
         return "trip_gear"
     # 多天行程 + 句式里点名要买东西（"去广州玩5天，想要一件黑色毛衣"）：
     # 不管分类器有没有把 shopping 放进 intents，都必须走带装备段的 trip_gear，

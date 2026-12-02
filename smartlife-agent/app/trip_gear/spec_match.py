@@ -28,6 +28,11 @@ SPEC_LABELS: Dict[str, str] = {
     "r_value": "保温值",
     "volume_l": "容量",
     "waterproof_mm": "防水",
+    "wh": "电池能量",
+    "cabin_size_inch": "箱体尺寸",
+    "load_kg": "承重",
+    "lumen": "亮度",
+    "weight_g": "重量",
 }
 SPEC_UNITS: Dict[str, str] = {
     "comfort_temp_c": "℃",
@@ -35,6 +40,11 @@ SPEC_UNITS: Dict[str, str] = {
     "r_value": "R",
     "volume_l": "L",
     "waterproof_mm": "mm",
+    "wh": "Wh",
+    "cabin_size_inch": "寸",
+    "load_kg": "kg",
+    "lumen": "lm",
+    "weight_g": "g",
 }
 
 # 夜间温度留的余量，与约束派生规则保持同一个口径（见 constraints.py）。
@@ -151,6 +161,29 @@ def spec_requirements(
             )
         )
 
+    if facts.transport == "flight":
+        for gear_name in names:
+            if "充电宝" in gear_name or "移动电源" in gear_name:
+                requirements.append(
+                    SpecRequirement(
+                        gear=gear_name,
+                        key="wh",
+                        op="<=",
+                        value=100.0,
+                        reason="民航随身携带充电宝能量不得超过 100Wh",
+                    )
+                )
+            elif "登机箱" in gear_name or "行李箱" in gear_name:
+                requirements.append(
+                    SpecRequirement(
+                        gear=gear_name,
+                        key="cabin_size_inch",
+                        op="<=",
+                        value=20.0,
+                        reason="民航随身登机箱尺寸一般不超过 20 寸",
+                    )
+                )
+
     return requirements
 
 
@@ -211,15 +244,64 @@ def as_specs(raw: Any) -> Dict[str, Any]:
     return {}
 
 
+def requirements_from_gear(gear: Iterable[GearItem]) -> List[SpecRequirement]:
+    """从 GearItem.specs（Query Planner 声明的通用 _min / _max 物理红线）动态生成规格要求。"""
+    reqs: List[SpecRequirement] = []
+    for item in gear:
+        if item.status == "skipped":
+            continue
+        raw = as_specs(item.specs)
+        for key, val in raw.items():
+            num = _to_float(val)
+            if num is None:
+                continue
+            k = str(key).strip()
+            if k.endswith("_max"):
+                field = k[:-4]
+                if field == "temp_c":
+                    field = "comfort_temp_c"
+                if field in SPEC_LABELS:
+                    reqs.append(
+                        SpecRequirement(
+                            gear=item.name,
+                            key=field,
+                            op="<=",
+                            value=num,
+                            reason=item.reason or "场景物理/法规硬红线",
+                        )
+                    )
+            elif k.endswith("_min"):
+                field = k[:-4]
+                if field in SPEC_LABELS:
+                    reqs.append(
+                        SpecRequirement(
+                            gear=item.name,
+                            key=field,
+                            op=">=",
+                            value=num,
+                            reason=item.reason or "场景物理/法规硬红线",
+                        )
+                    )
+    return reqs
+
+
 def evaluate(
     gear: List[GearItem],
     products: Dict[str, Dict[str, Any]],
     requirements: Optional[Iterable[SpecRequirement]] = None,
     facts: Optional[TripFacts] = None,
 ) -> List[SpecResult]:
-    """对装备清单逐条核对规格要求。"""
+    """对装备清单逐条核对规格要求（合并事实派生与 Query Planner 声明的通用 _min/_max 红线）。"""
     names = {item.name for item in gear if item.status != "skipped"}
-    reqs = list(requirements) if requirements is not None else spec_requirements(facts or TripFacts(), names)
+    if requirements is not None:
+        reqs = list(requirements)
+    else:
+        reqs = spec_requirements(facts or TripFacts(), names)
+        seen = {(r.gear, r.key) for r in reqs}
+        for dyn in requirements_from_gear(gear):
+            if (dyn.gear, dyn.key) not in seen:
+                reqs.append(dyn)
+                seen.add((dyn.gear, dyn.key))
 
     by_name = {item.name: item for item in gear if item.status != "skipped"}
     results: List[SpecResult] = []

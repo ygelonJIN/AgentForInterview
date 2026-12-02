@@ -12,7 +12,7 @@ from app.ui.content import (
 
 def test_catalog_data_supports_product_and_review_views():
     taxonomy = load_product_taxonomy()
-    assert {"服装", "户外", "电子"} <= set(taxonomy)
+    assert {"服装", "户外", "鞋靴配饰", "旅行日用与数码", "活动周边"} <= set(taxonomy)
     assert all(taxonomy.values())
 
     reviews = load_product_reviews(min_rating=4, limit=20)

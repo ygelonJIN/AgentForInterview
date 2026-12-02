@@ -134,3 +134,49 @@ class TestEvaluate:
         facts = TripFacts(days=2, people=2, lodging="camp", min_temp_c=3)
         gear = [GearItem(name="睡袋", status="skipped", specs={"comfort_temp_c": 10})]
         assert evaluate(gear, {}, facts=facts) == []
+
+
+def test_dynamic_min_max_must_specs_check_flight_powerbank_and_skip_without_redline():
+    """通用 _min / _max 物理红线校验：有红线严格比大小，无红线直接跳过。"""
+    from app.trip_gear.models import GearItem, TripFacts
+    from app.trip_gear.spec_match import STATUS_INSUFFICIENT, STATUS_OK, evaluate
+
+    # 坐飞机带充电宝：Planner 标 wh_max=100
+    flight_pb = GearItem(name="充电宝", qty=1, specs={"wh_max": 100}, reason="民航随身充电宝 ≤ 100Wh")
+    res_bad = evaluate([flight_pb], {"充电宝": {"specs": {"wh": 120}}}, facts=TripFacts())
+    assert len(res_bad) == 1 and res_bad[0].status == STATUS_INSUFFICIENT
+
+    res_ok = evaluate([flight_pb], {"充电宝": {"specs": {"wh": 37}}}, facts=TripFacts())
+    assert len(res_ok) == 1 and res_ok[0].status == STATUS_OK
+
+    # 普通场景买充电宝（不坐飞机，Planner 不标红线）：跳过物理校验，120Wh 也放行
+    casual_pb = GearItem(name="充电宝", qty=1, specs={}, reason="日常使用")
+    res_none = evaluate([casual_pb], {"充电宝": {"specs": {"wh": 120}}}, facts=TripFacts())
+    assert res_none == []
+
+
+def test_flight_slot_automatically_enforces_powerbank_and_cabin_luggage_redlines():
+    """只要 facts.transport == 'flight'，即使 Planner 没写 must_specs，也由代码确定性触发民航红线。"""
+    from app.trip_gear.models import GearItem, TripFacts
+    from app.trip_gear.spec_match import STATUS_INSUFFICIENT, STATUS_OK, evaluate
+
+    facts = TripFacts(transport="flight")
+    gear = [
+        GearItem(name="便携充电宝", qty=1, specs={}),
+        GearItem(name="轻便登机箱", qty=1, specs={}),
+    ]
+    products_bad = {
+        "便携充电宝": {"specs": {"wh": 120}},
+        "轻便登机箱": {"specs": {"cabin_size_inch": 24}},
+    }
+    res_bad = evaluate(gear, products_bad, facts=facts)
+    assert len(res_bad) == 2
+    assert all(r.status == STATUS_INSUFFICIENT for r in res_bad)
+
+    products_ok = {
+        "便携充电宝": {"specs": {"wh": 37}},
+        "轻便登机箱": {"specs": {"cabin_size_inch": 20}},
+    }
+    res_ok = evaluate(gear, products_ok, facts=facts)
+    assert len(res_ok) == 2
+    assert all(r.status == STATUS_OK for r in res_ok)

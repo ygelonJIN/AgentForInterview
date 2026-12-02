@@ -69,13 +69,127 @@ def clean(blocks: Iterable[Optional[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     return result
 
 
+def selection_blocks(selection_result: Dict[str, Any], query: str = "") -> List[Dict[str, Any]]:
+    """统一选品引擎的两层三态结果块：整体方案层 + 站内履约层（exact / substitute / no_match）。"""
+    plan = (selection_result or {}).get("plan") or {}
+    decisions = [d for d in (selection_result or {}).get("decisions") or [] if isinstance(d, dict)]
+    trace = (selection_result or {}).get("trace") or {}
+
+    blocks: List[Dict[str, Any]] = []
+    summary = str(plan.get("styling_plan_summary") or "").strip()
+    if summary:
+        blocks.append(
+            lead_block(
+                f"方案建议：{summary}",
+                em="",
+                note="方案层不受站内库存限制；下方履约层严格诚实标注站内匹配状态。",
+            )
+        )
+
+    exact_cnt = sum(1 for d in decisions if d.get("match_status") == "exact")
+    sub_cnt = sum(1 for d in decisions if d.get("match_status") == "substitute")
+    nm_cnt = sum(1 for d in decisions if d.get("match_status") == "no_match")
+    total_price = 0.0
+    for d in decisions:
+        prod = d.get("selected_product")
+        if prod and d.get("match_status") != "no_match":
+            qty = int(d.get("qty") or 1)
+            total_price += (_number(prod.get("price")) or 0.0) * qty
+
+    stats = [
+        {"label": "需求项", "value": f"{len(decisions)} 项"},
+        {"label": "精准命中", "value": f"{exact_cnt} 项"},
+        {"label": "近似替代", "value": f"{sub_cnt} 项"},
+        {"label": "本店暂无", "value": f"{nm_cnt} 项"},
+    ]
+    if total_price > 0:
+        stats.append({"label": "站内预估", "value": _money(total_price)})
+    blocks.append(stats_block(stats))
+
+    cards = []
+    rows = []
+    status_badge = {
+        "exact": "精准命中",
+        "substitute": "近似替代",
+        "no_match": "本店暂无同款",
+    }
+    for d in decisions:
+        status = str(d.get("match_status") or "no_match")
+        need_name = str(d.get("need_name") or "")
+        qty = int(d.get("qty") or 1)
+        prod = d.get("selected_product")
+        if prod and status != "no_match":
+            price = _number(prod.get("price")) or 0.0
+            tags = [f"需求：{need_name}"]
+            if prod.get("brand"):
+                tags.append(str(prod["brand"]))
+            if prod.get("stock") is not None:
+                tags.append(f"库存 {prod['stock']}")
+            if prod.get("lead_time_days") is not None:
+                tags.append(f"{prod['lead_time_days']}天到货")
+            cat = "/".join(p for p in (prod.get("category"), prod.get("subcategory")) if p)
+            card: Dict[str, Any] = {
+                "status": status,
+                "badge": status_badge.get(status, status),
+                "kicker": cat or need_name,
+                "name": str(prod.get("name") or need_name),
+                "price": _money(price) + (f" ×{qty}" if qty > 1 else ""),
+                "note": str(d.get("match_reason") or ""),
+                "tags": tags,
+            }
+            if status == "substitute" and d.get("difference_note"):
+                card["alert_note"] = f"差异提示：{d['difference_note']}"
+            cards.append(card)
+            rows.append([str(prod.get("name") or need_name), status_badge.get(status, status), _money(price), str(qty), _money(price * qty)])
+        else:
+            cards.append({
+                "status": "no_match",
+                "badge": "本店暂无同款",
+                "kicker": need_name,
+                "name": f"{need_name}（本店暂未上架同款）",
+                "price": "—",
+                "note": str(d.get("match_reason") or "不强行凑单，建议参考下方站外选购要点"),
+                "alert_note": f"站外选购建议：{d.get('external_advice') or '可按材质与版型在站外平台检索'}",
+                "tags": ["严格诚实披露"],
+            })
+
+    funnel_meta = (
+        f"向量+FTS5 召回 {trace.get('total_recalled', 0)} 条 · "
+        f"放宽 {trace.get('relaxed_count', 0)} 项 · 耗时 {trace.get('total_ms', 0)}ms"
+        if trace
+        else "4 级混合召回 + 三态终审"
+    )
+    if cards:
+        blocks.append(cards_block("站内履约清单", funnel_meta, cards))
+    if rows:
+        rows.append(["合计", "—", "—", str(sum(int(r[3]) for r in rows)), _money(total_price)])
+        blocks.append(
+            table_block(
+                "预算占用",
+                f"站内已匹配 {len(rows) - 1} 项估算（不含站外待购）",
+                [
+                    {"label": "商品"},
+                    {"label": "状态"},
+                    {"label": "单价", "num": True},
+                    {"label": "数量", "num": True},
+                    {"label": "小计", "num": True},
+                ],
+                rows,
+            )
+        )
+    return clean(blocks)
+
+
 def shopping_blocks(retrieval: Dict[str, Any], response: str, query: str = "") -> List[Dict[str, Any]]:
-    """商品推荐：stat 条 + 商品卡 + 预算表。
+    """商品推荐：统一选品引擎走两层三态块，其余结构化查询走 stat 条 + 商品卡 + 预算表。
 
     正文不当可见块：结构块已经表达清楚时，模型的 Markdown 原文只进
     「查看 Markdown 原文」折叠区（与 trip_gear 的 01–05 面板同口径）。
     有结构块才省略正文；一件商品都没检索到，退回纯正文，别给空纸面。
     """
+    if isinstance(retrieval, dict) and retrieval.get("selection_result"):
+        blocks = selection_blocks(retrieval["selection_result"], query=query)
+        return blocks if blocks else clean([text_block(response)])
     products = [item for item in (retrieval or {}).get("products") or [] if isinstance(item, dict)]
     blocks: List[Dict[str, Any]] = []
     if products:

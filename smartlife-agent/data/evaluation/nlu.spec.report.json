@@ -407,8 +407,8 @@
       "predicted": {
         "intent": "composite",
         "intents": [
-          "travel",
-          "shopping"
+          "shopping",
+          "travel"
         ],
         "route": "plan_and_execute",
         "gear": false,

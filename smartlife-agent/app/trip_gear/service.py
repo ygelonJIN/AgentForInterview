@@ -314,8 +314,8 @@ class TripGearService:
         return fallback_itinerary(facts), []
 
     def _plan_messages(self, facts_text: str) -> List[Any]:
-        """拼提示词：事实 + 商品库目录。目录为空时退回"只用规则"的写法。"""
-        catalog = catalog_digest() or "【我们商品库里现有的品类】（目录不可用，仅按通用常识给建议）"
+        """拼提示词：只传事实，不再塞全量静态商品目录摘要（选品交由统一选品引擎做开放域检索）。"""
+        catalog = "（商品选型由后续统一选品引擎做开放域混合检索，此处仅按行程、天气与活动客观建议可能需要的物品，不局限于特定目录）"
         system = self.plan_prompt.messages[0].prompt.template.replace("{catalog}", catalog)
         human = self.plan_prompt.messages[1].prompt.template.replace("{facts}", facts_text)
         return [

@@ -44,8 +44,7 @@ def derive_gear(
     itinerary: Itinerary,
     extra_text: str = "",
 ) -> List[GearItem]:
-    """按整趟事实推导装备清单；extra_text 用于保留用户原话里的场景词。"""
-    text = f"{activities_text(itinerary)} {facts.weather_summary} {extra_text}"
+    """只保留用户显式点名购买项的透传；所有场景装备与穿搭 100% 交由统一选品引擎 Query Planner 自主拆解。"""
     items: Dict[str, GearItem] = {}
 
     def add(name: str, qty: int = 1, reason: str = "") -> None:
@@ -57,64 +56,19 @@ def derive_gear(
             return
         items[name] = GearItem(name=name, qty=qty, reason=reason)
 
-    # 用户点名的衣服优先于从场景反推：
-    # - 裙装 / 女性穿搭映射成商品库类目"女装"（检索连衣裙/半裙/上衣）；
-    # - "男装/男款"映射到商品库类目"男装"；
-    # - 其余开放集点名商品（如"黑色毛衣""中山装""唐装"）保留原名进清单。
     from app.nlu.purchase import extract_purchase_targets
 
     for wanted in facts.purchase_items or []:
-        if "男装" in wanted or "男款" in wanted:
-            add("男装", 1, f"用户点名：{wanted}")
-            items["男装"].user_requested = True
-            continue
-        if "裙" in wanted or any(word in wanted for word in ("衣服", "穿搭", "女装")):
-            add("女装", 1, f"用户点名：{wanted}")
-            items["女装"].user_requested = True
-            continue
         targets = extract_purchase_targets(wanted)
-        for target in targets:
-            add(target.name, 1, f"用户点名：{wanted}")
-            items[target.name].user_requested = True
-
-    people = facts.effective_people
-    if facts.is_camping:
-        add("帐篷", math.ceil(people / 2), f"规则（露营过夜，{people} 人）")
-        add("睡袋", people, "规则（露营过夜）")
-        add("防潮垫", people, "规则（露营过夜）")
-        add("头灯", people, "规则（露营夜间照明）")
-
-    # 取消“低于多少度就必加羽绒服 / 降水必加登山鞋 / 天数必加 T恤”等硬塞穿衣规则；
-    # 穿衣与出行建议交由规划模型结合天气/场景自由判断并写明具体触发依据，避免强塞无关衣物。
-    if facts.is_camping and facts.min_temp_c is not None and facts.min_temp_c <= _COLD_THRESHOLD and "睡袋" in items:
-        items["睡袋"].reason = (
-            f"规则（露营过夜 + 天气最低 {facts.min_temp_c:.0f}℃，温标 ≤ {facts.min_temp_c - 5:.0f}℃）"
-        )
-
-    if any(word in text for word in _WATER_WORDS):
-        add("泳衣", 1, "规则（行程含水上活动）")
-        add("速干衣", 1, "规则（行程含水上活动）")
-        add("防水袋", 1, "规则（行程含水上活动）")
-        add("防晒霜", 1, "规则（行程含水上活动）")
-        add("帽子", 1, "规则（行程含水上活动）")
-        add("墨镜", 1, "规则（行程含水上活动）")
-
-    if any(word in text for word in _FORMAL_WORDS):
-        add("西装", 1, "规则（行程含正式场合）")
-        add("皮鞋", 1, "规则（行程含正式场合）")
-
-    if facts.aqi_max is not None and facts.aqi_max >= 150:
-        add("口罩", 1, f"规则（空气质量 AQI {facts.aqi_max:.0f}）")
-
-    if facts.with_kids:
-        add("湿巾", 1, "规则（同行有儿童）")
-
-    if facts.transport == "flight":
-        add("液体分装瓶", 1, "规则（乘机随身液体限制）")
-
-    if any(word in text for word in _HIKE_WORDS):
-        add("登山鞋", 1, "规则（行程含徒步/登山）")
-        add("背包", 1, "规则（行程含徒步/登山）")
+        if targets:
+            for target in targets:
+                add(target.name, 1, f"用户点名：{wanted}")
+                items[target.name].user_requested = True
+        else:
+            clean = str(wanted or "").strip()
+            if clean:
+                add(clean, 1, f"用户点名：{clean}")
+                items[clean].user_requested = True
 
     return list(items.values())
 

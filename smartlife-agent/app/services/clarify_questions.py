@@ -49,6 +49,11 @@ LODGING_OPTIONS = (
     (f"高档 ¥{HOTEL_HIGH}/晚", f"酒店，每晚{HOTEL_HIGH}元"),
 )
 
+COMMERCE_CONFIRM_OPTIONS = (
+    ("需要，一起配穿搭/装备（算入总预算）", "需要配穿搭装备"),
+    ("不用，只排行程", "不用配装备"),
+)
+
 _ANSWER_PREFIX = {
     "origin": "出发地",
     "destination": "目的地",
@@ -60,6 +65,7 @@ _ANSWER_PREFIX = {
     "budget": "预算",
     "start_date": "出发日期",
     "budget_split": "预算分配",
+    "commerce_confirm": "穿搭装备",
 }
 
 _TITLES = {
@@ -155,6 +161,8 @@ def build_questions(
     missing: Sequence[str],
     facts: Any = None,
     today: Optional[str] = None,
+    *,
+    trigger_reason: str = "",
 ) -> List[Dict[str, Any]]:
     """按缺失项生成问题；缺失项在前，可选补充项在后。
 
@@ -232,6 +240,17 @@ def build_questions(
                 hint="按酒店、两人一间估，直接算进总预算；选不到就自己填一个每晚价",
             )
         )
+
+    if "穿搭/装备需求" in have:
+        reason_prefix = f"（{trigger_reason}）" if trigger_reason else ""
+        q = _question(
+            "commerce_confirm",
+            f"本次活动{reason_prefix}需要顺便配穿搭或装备吗？",
+            [_option(label, value) for label, value in COMMERCE_CONFIRM_OPTIONS],
+            hint="选「需要」会把穿搭/装备一起纳入总预算并参与预算分配；选「不用」只排纯行程",
+        )
+        q["allow_custom"] = False
+        questions.append(q)
 
     # 校验后追问的几类（温标、预算口径）也给选项；认不出的只留"自己填"
     for name in missing:

@@ -1,6 +1,8 @@
 # 架构与实现
 
-改代码前看这一份。目录约定、分层、顶层图、行程子系统、评测口径都在这里；
+> **活文档约定**：本文档与 [关键决策总表.md](关键决策总表.md) 一样持续维护，永远反映**当前已落地的最新代码现状**（当前同步至 v2.0 开放域选品、全量小模型语义分诊、6000 件全品类双索引与透明漏斗卡片，2026-12-02）。每次 `feat` 或架构/模块改动落地前必须同步更新本文件。
+
+改代码前看这一份。目录约定、分层、顶层图、路由机制、统一选品引擎、行程子系统、过程展示、评测口径都在这里；
 可公开的操作经验在 `经验文档/`，历史文档在 `归档/`。
 
 ## 全景
@@ -14,29 +16,76 @@
                     │  prepare（建 thread）  │
                     └──────────┬───────────┘
                     ┌──────────▼───────────┐
-                    │ classify（一次小模型） │  关键词 → 上下文 → 模型 → 仲裁
-                    │ intents/route/retrieval│
+                    │ classify（全量小模型） │  1次小模型分诊 → 低置信主模型仲裁 → 关键词灾备
+                    │ intent/commerce_trigger
                     └──────────┬───────────┘
                     ┌──────────▼───────────┐
-                    │ 条件边（原生）         │
+                    │ 条件边（LangGraph原生）│  _route_target + Agent启停开关兜底
                     └─┬────┬────┬────┬────┬─┘
         ┌─────────────┐ ┌────────┐ ┌───────────┐ ┌──────────────────┐
         │ shopping    │ │ travel │ │ trip_gear │ │ customer_service │
-        │             │ │        │ │           │ │ / general        │
+        │ (统一选品/SQL)│ │(纯行程)│ │(行程+选品)│ │ / general        │
         └──────┬──────┘ └───┬────┘ └─────┬─────┘ └────────┬─────────┘
                └────────────┴──────────────┴─────────────────┘
                                     │
                     ┌───────────────▼───────────────┐
-                    │ finalize →（可选）extract_memory│
+                    │           finalize            │
                     └───────────────────────────────┘
 
-能力面（节点内调用，不持有编排）：Tool Registry、Hybrid Retrieval（NL2SQL+RAG+Rank）、Memory（短/长/MD/审批）
+能力面（节点内调用，不持有编排）：
+- Unified Selection Engine（app/selection/）：Query Planner + ChromaDB(products_v1) + SQLite FTS5 + RRF + Rerank + 三态终审
+- Hybrid Retrieval：NL2SQL（订单/统计聚合）+ Text RAG（攻略/FAQ）
+- Tool Registry（按 actor_id 与 Agent 白名单绑定）、Memory（短/长/MD+向量双存/按需提取）
 ```
 
 五个节点 = 五个 Agent = 五条工具白名单，名字一一对应（`agent_capabilities.AGENT_TOOL_POLICIES`）。
-`travel` 与 `trip_gear` 共用同一张行程图，差别只有 `with_gear`：前者剥掉装备段（`gear` / `owned` / `shop`），见下文「行程子系统」。
+`travel` 与 `trip_gear` 共用同一张行程图，差别只有 `with_gear`：前者剥掉装备段（`gear` / `owned` / `shop`），后者在 `commerce_trigger="confirm"` 时先在开局追问卡前置确认是否配穿搭/装备并算入总预算，见下文「行程子系统」。
 
-分层：`app/main.py`（UI，只调 TurnGraph）→ `app/graphs/orchestrator.py`（`build_turn_graph()`）→ `app/graphs/subgraphs/*`（节点签名统一 `(state, runtime)`）→ `app/services/*`（无编排的领域能力）→ `app/retrieval` / `app/memory` / `app/tools`。
+分层：`app/main.py`（UI，只调 TurnGraph）→ `app/graphs/orchestrator.py`（`build_turn_graph()`）→ `app/graphs/subgraphs/*`（节点签名统一 `(state, runtime)`）→ `app/services/*`（无编排的领域能力）→ `app/selection` / `app/retrieval` / `app/memory` / `app/tools`。
+
+## 一句请求的完整端到端链路（从输入到落屏）
+
+```text
+用户输入一句话
+  │
+  ▼ ① prepare（建 thread_id，记录用户消息，清洗无 reasoning_content 的旧工具消息）
+  │
+  ▼ ② classify（全量 1 次小模型语义分诊；<0.55 或 JSON 异常时主模型仲裁 1 次；纯寒暄/上下文延续跳过；全挂才退关键词灾备）
+  │    输出：intent / intents / sub_intent / commerce_trigger(explicit|confirm|none) / trigger_reason
+  │    [留痕卡片] 意图与检索 + Agent 路由与数据通路决策（agent_route）
+  │
+  ▼ ③ 条件边分发（_route_target + Agent 启停开关）
+  │
+  ├─▶【分支 A：纯购物（shopping）】
+  │     ├─ 订单/均价/最贵/统计聚合 ──▶ NL2SQL 查 SQLite（带 actor_id 隔离）──▶ [留痕] nl2sql 卡片
+  │     └─ 开放域选品/穿搭（如“一套法式小香风”“立领风衣”）──▶ 统一选品引擎 SelectionEngine.select()：
+  │           [留痕] 选品 ① Query Planner（需求拆解 + 物理翻译 + 套装互斥 + 红线 must_specs）
+  │           [留痕] 选品 ② 双路并联召回（ChromaDB products_v1 Top20 + SQLite FTS5 Top20 + SQL硬过滤 + 自动放宽）
+  │           [留痕] 选品 ③ RRF 1:1 融合（k=60）→ Top15 SQL回表 → Rerank Top5（硬规格保送）
+  │           [留痕] 选品 ④ 大模型三态终审（exact / substitute 写明差异 / no_match 附站外建议）
+  │           ──▶ 输出两层结果卡片（整体方案 + 三态履约清单）
+  │
+  ├─▶【分支 B：出行 / 活动规划（trip_gear / travel 共用同一张行程图）】
+  │     ├─ 01 derive（槽位解析）
+  │     │    └─ 缺出发地/目的地/天数/人数/日期/交通/住宿，或 commerce_trigger="confirm" 未确认
+  │     │       ──▶ clarify 中断弹开局追问卡（一次问齐，含“是否顺便配穿搭/装备并算入总预算”单选）
+  │     │       ──▶ 补齐后并发拉取外部实时事实（天气/AQI/汇率/假日/时差）──▶ [留痕] external_facts
+  │     ├─ 02 budget_split（仅 with_gear=True 且有总预算时：滑动条切分行程额度与装备额度；0=只买装备，100=只排行程）
+  │     ├─ 03 plan（主模型排逐日行程 → 城际/住宿估算 → 预算/时长硬上限控制）──▶ [留痕] plan_budget_control
+  │     ├─ 04–06（仅 with_gear=True 时执行）：
+  │     │    ├─ gear（仅透传用户点名购买，不硬塞场景装备）
+  │     │    ├─ owned（对话原话 + 长期记忆 + SQLite 历史订单三源核对）──▶ [留痕] owned_audit
+  │     │    └─ shop（调统一选品引擎 SelectionEngine.select()，同分支 A 依次落 选品 ①–④ 留痕卡片）
+  │     │          + 余额自动升级（upgrade_within_budget）──▶ [留痕] budget_optimize
+  │     ├─ 07 verify（确定性硬约束校验：7 条槽位红线 + 白名单 _min/_max 物理校验 → 四态 verdict）──▶ [留痕] verify_audit
+  │     │    ├─ repairable ──▶ repair 自动修复 ──▶ [留痕] budget_optimize ──▶ 回 verify
+  │     │    ├─ requires_confirm ──▶ repair_confirm 问一次 ──▶ 回 verify
+  │     │    └─ needs_input ──▶ verify_clarify 带代价追问 ──▶ 回 verify/budget_split
+  │     └─ 08 finalize（输出 01–05 结构化面板 + 折叠 Markdown 原文，全部留痕卡片持久化进 conversations.db）
+  │
+  └─▶【分支 C：客服（customer_service）/ 通用问答（general）】
+        └─ 按 Agent 工具白名单执行（订单隔离查询 + 文本 RAG FAQ / 按需工具 ReAct）
+```
 
 ## 身份与访问边界（`auth_service/` + `app/api/`）
 
@@ -74,41 +123,46 @@
 | 节点计时 | `stream_mode="tasks"` 的 `node_started` / `node_succeeded` | 包装器里手写日志 |
 | 人机中断 | `interrupt()` + `Command(resume=...)` + checkpointer | 直接调审批对象方法 |
 
-## 顶层路由
+## 顶层路由与多 Agent 分发
 
-`classify` 输出四个信号，各管一件事：`intents`/`primary_intent` 选 Agent，`route` 选 ReAct 还是 Plan&Execute，`retrieval` 选 SQL/RAG/混合，`sub_intent` 决定走 `travel` 还是 `trip_gear`。多意图最多保留两个。
+`classify` 一次性输出五个正交信号，各管一件事：
+- `intents` / `primary_intent`：选 Agent；
+- `commerce_trigger`（`explicit` / `confirm` / `none`）+ `trigger_reason`：决定是否触发商品选型以及是否需要开局前置确认；
+- `sub_intent`：细分行程形态（如 `plan_trip` / `gear_plan` / `qa`）；
+- `retrieval`：建议的检索数据源（纯购物非统计类由子图自动切入 `unified_selection`）；
+- `route`：展示与日志字段（已不再驱动图内分叉）。多意图最多保留两个。
 
-判定顺序（`nodes.route`）：
+### Agent 路由条件边判定顺序（`app/graphs/nodes.py` 的 `_route_target`）
 
-1. `gear_plan`，或原话里出现露营/装备/清单/带什么/徒步/穿越/登山 → `trip_gear`；
-2. `shopping + travel` 同时就绪：`route=plan_and_execute` 或带装备场景 → `trip_gear`；否则按主意图走（"买跑鞋，顺便问下三亚天气"不该被当成一次行程）；
-3. `travel + plan_trip + plan_and_execute` → `travel`（同一张图，无装备段）；
-4. 其余按主意图：`shopping` / `customer_service` / `travel` / `general`。
+1. **强制指定（`state["forced_agent"]`）**：脚本或评测显式点名某个 Agent 时直接走它（仍受启停开关约束）；
+2. **活动潜在缺口前置确认（`commerce_trigger == "confirm"` 且含 `travel`）** → `trip_gear`（进统一行程图，在开局 `clarify` 追问卡里与出发地/人数/日期一起单选确认“需要一起配穿搭/装备并算入预算”还是“不用，只排行程”，点不用则置 `with_gear=False` 自动跳过预算切分与装备段）；
+3. **显式装备/购买 + 出行**：`_is_gear_plan`、原话含露营/装备/清单/带什么/徒步/登山、`commerce_trigger == "explicit"` 且含 `travel`、或句式点名购买 + 多天出行 → `trip_gear`；
+4. **复合意图（`shopping + travel` 同时就绪）** → `trip_gear`；
+5. **纯旅行（`travel` 且 `commerce_trigger == "none"`）** → `travel`（同一张行程图，`with_gear=False`，无装备段）；
+6. **其余按主意图**：`shopping` / `customer_service` / `general`，或由 `AGENT_SPECS` 注册的自定义扩展 Agent；
+7. **启停安全兜底**：在 `data/agent_config.json` 中被停用的 Agent 不接客，一律回退 `general`。
 
-`travel` 只有一条路：`build_travel_graph()` 只挂一个 `travel_plan` 节点，跑的就是 `build_trip_gear_graph(with_gear=False)`，与 `trip_gear` 共用 `derive → plan → verify → repair → finalize` 和 01–05 面板，差别只有 `with_gear` 一个参数。**没有 `travel_chat`**：早先那条"不进规划、直接把问题丢给大模型写正文"的分支已删除——它让同一句话有时出面板、有时出整篇 Markdown，且缺天数/人数/日期时模型会替用户定。所有 travel 请求现在都进图，缺信息由 `clarify` 追问。
+`travel` 只有一条路：`build_travel_graph()` 只挂一个 `travel_plan` 节点，跑的就是 `build_trip_gear_graph(with_gear=False)`，与 `trip_gear` 共用 `derive → plan → verify → repair → finalize` 和 01–05 面板，差别只有 `with_gear` 一个参数。**没有 `travel_chat`**：所有 travel 请求都进图，缺信息由 `clarify` 追问。
 
-判定顺序与阈值（`app/nlu/signals.py`）：
+### 关键词与信号层（`app/nlu/signals.py`，仅作展示参考与模型全挂灾备）
+
+以下打分规则**不再用于直通短路**，只服务于：① 界面过程卡片展示命中词参考；② 多轮上下文切换判断；③ 分类小模型与主模型仲裁均失败时的灾备 `_fallback`：
 
 | 层 | 规则 |
 |---|---|
 | 关键词打分 | 品类/品牌 1.0、购物动作 0.6、泛化词 0.4；地名 0.8、强旅游词 1.0、场景词 0.6、时长 1.0、地名+出行语境 0.4。跨度去重（"跑步鞋"只算一次），否定词（"不要帐篷"）直接扣掉 |
 | 购物就绪 | 必须命中**实义品类/品牌**且总分 ≥1.2；只有"价格/多少钱"不算 |
-| 旅游就绪 | 总分 ≥1.2，**且不能只靠地名**：地名之外没有强词/场景词/时长时，必须再配上出行语境（去/到/周末）才算。"上海和汕头哪个好玩"这类只有地名的句子交小模型 |
-| 复合 | 两类都就绪 → 取分数最高的两个，`confidence=0.9` |
-| 延续 | 关键词层返回 `None` 时**默认沿用上一轮意图**，但有三条例外：跨领域新任务（新品类、订单/退款、换到别的领域）切换；寒暄（谢谢/好的）不沿用也不重算；句子里没有任何本领域实词、也没有指代（"今天天气怎么样""推荐一部电影"）交小模型判。同一个领域里的换目的地/改日期仍算延续，由 derive 按槽位覆盖 |
-| 低置信 | 关键词层返回 `None`（且无可沿用的上一轮）→ 小模型（<0.55 分或 JSON 坏）→ 主模型仲裁一次 |
-| 模型失败 | 有关键词证据就按关键词兜底（`confidence=0.4`），没有才回 `general` |
+| 旅游就绪 | 总分 ≥1.2，**且不能只靠地名**：地名之外没有强词/场景词/时长时，必须再配上出行语境（去/到/周末）才算 |
+| 上下文延续 | 仅在多轮追问中途（带指代词或补充本领域实词且无跨领域新任务）沿用上一轮意图；纯寒暄（你好/谢谢/好的）直接回 `general + none` |
+| 分类与仲裁 | 其余正常请求 100% 走 1 次小模型语义分诊 → 置信度 `<0.55` 或 JSON 异常时主模型仲裁 1 次 → 全失败才走关键词灾备兜底（`confidence=0.4`） |
 
-### 关键词层只出证据，不定结论
+### 彻底取消关键词直通：全量 1 次小模型语义分诊 + 关键词纯灾备
 
-强弱口径集中在 `signals.IntentScores`（`shopping_strong` / `travel_strong` / `service_strong`）：
-品类+购买动作、强旅游词或"地名+时长/出发结构"、客服词凑够两个，才算强证据，可以直接短路；
-其余"就绪但不够硬"的一律交小模型，并把关键词结论作为线索写进 prompt（`{keyword_hint}`）。
-分类事件多带一个 `strength` 字段，"这次为什么没走模型"在界面上直接看得到。
+原先的“强证据关键词直通”（购物/旅行/客服凑够词就短路小模型）以及分类卡片里的“关键词得分/定案线 1.2”已彻底移除：词袋加权不懂主谓宾（“我是一个广州人，我要买一套西装”会被地名干扰，“我要去广州参加音乐节，3天”会被旅行直通截胡导致小模型看不到“音乐节”而丢失 `commerce_trigger="confirm"`）。
 
-理由是可纠错：以前只要有一类就绪就 `return`，错判既没有模型复核，
-日志里也全是 `method=keyword`；而词表是开放集，靠补词永远追不上。
-出口兜底不变——模型失败时仍按关键词证据回落（`confidence=0.4`）。
+- **正常请求**：除纯寒暄（“你好/谢谢/好的”）和多轮追问中途的上下文延续外，100% 走 **1 次小模型语义分诊**，一次性输出 `intent / intents / sub_intent / retrieval / commerce_trigger / trigger_reason`（不再往 prompt 喂关键词线索，也不再在正常流式分类路径计算 `keyword_display`）；
+- **仲裁与灾备**：置信度 `< 0.55` 或 JSON 格式异常时，触发 **1 次主模型仲裁**；两者均失败时，才由关键词层 `_fallback` 兜底（`confidence=0.4`）；
+- **关键词层的新定位**：仅保留给槽位抽取（`slots.py`）、极端断网灾备兜底与离线 NLU 单测，不再参与正常分类判定与界面展示。
 
 `route` 现在**没有图内消费方**：删掉 `travel_chat` 之后，`general` 恒为 ReAct、`travel` 恒为规划图，没有任何节点按 `route` 分叉。它只剩展示与日志价值（分类卡片里的"策略"）。`shopping`、`trip_gear`、`customer_service` 本来就不看它。要恢复按复杂度分叉时，应在子图内部决定，不要再回到"分类层替子图做决定"。
 
@@ -126,10 +180,11 @@ thinking 模型会拒收这种消息（400），而检查点会让它每轮重�
 
 | 文件 | 职责 |
 |---|---|
-| `numerals.py` | 中文数字按位值组合还原（三千五=3500、一万五=15000、十二万=120000），金额连单位切分 |
-| `lexicon.py` | **唯一**一份词表：品类、品牌、旅游词、场景词、地名、客服词、检索需求词、否定词 |
-| `slots.py` | 出发地、目的地、天数、人数、总预算、每晚住宿预算、日期、住宿、交通、同行儿童 |
-| `signals.py` | 意图加权打分 + route 判定 + 兼容旧调用点的谓词 |
+| `nlu/numerals.py` | 中文数字按位值组合还原（三千五=3500、一万五=15000、十二万=120000），金额连单位切分 |
+| `nlu/lexicon.py` | **唯一**一份词表：品类、品牌、旅游词、场景词、地名、客服词、检索需求词、否定词 |
+| `nlu/purchase.py` | 开放集点名购买抽取：按句式抽“黑色毛衣 / 中山装 / 燕尾服”等词表外目标，并在抽地名前遮盖服饰名防误切（如“中山装”不拆出“中山”） |
+| `nlu/slots.py` | 出发地、目的地、天数、人数、总预算、每晚住宿预算、日期、住宿、交通、同行儿童 |
+| `nlu/signals.py` | 意图加权打分 + 开放集出行结构识别 + route 判定 + 兼容旧调用点的谓词 |
 
 三条硬约定：
 
@@ -218,7 +273,7 @@ derive → budget_split → plan → gear → owned → shop → verify ─┬�
 - 追问补答整轮没被读懂时（`remaining` 与上一轮的 `gaps` 完全相同），正文要明说
   "刚才那条回答没读出：住宿"，而不是把同一张卡默默再摆一遍——否则用户会以为点了没生效。
 - `_blocking_gaps(facts)` 是唯一口径，`derive` 和 `clarify` 都调它，别各写一份。
-  顺序即卡片的阅读顺序：出发地 → 目的地/具体城市 → 天数 → 人数 → 出发日期 → 交通 → 住宿。
+  顺序即卡片的阅读顺序：出发地 → 目的地/具体城市 → 天数 → 人数 → 出发日期 → 交通 → 住宿；当分类器判出 `commerce_trigger="confirm"`（如音乐节/演唱会等潜在缺口活动）且尚未确认时，`_blocking_gaps_for` 会在同一张开局追问卡末尾追加一道单选「穿搭/装备需求」（需要一起配并算入总预算 / 不用，只排行程），确认后即时设置 `with_gear` 并统一进入预算分配与规划。
 - 用户说了日期 → 约束清单写 `出发日期：2026-11-14`，来源"用户原话"。
 - **不能只写进 `facts` 不写进清单**。早先就是这样，于是用户明明说了日期，清单里也看不见；而校验器又拿不到日期，逐件刷"没有出发日期"。
 - **没有日期时不判采购时效**：拿"估计的今天"逐件算到货，会把每件待购都判成赶不上，结论直接 `infeasible`，还会把真正的冲突挤出 05 面板。日期落地（或用户改期）后再判。
@@ -372,29 +427,67 @@ derive → budget_split → plan → gear → owned → shop → verify ─┬�
 
 规划提示词额外给"城际估算 / 住宿估算 / 地面可花上限"三行，模型按**地面可花上限**排每日花费，而不是拿整笔行程额度去排——机票和住宿已经先扣掉了。没给出发地/目的地、或交通方式没指定时不猜，返回 0 并写"未估算"。
 
-### 商品匹配与打分选品（`shopping.py` + `select.py` + `spec_schema.py`）
+### 行程预算/时长硬上限、`all_in` 装备收口与纯旅行精简提示词
 
-三条硬规则：**搜不到就不进清单**（库里没有的不列）、**无货不当候选**、
-**同类替代要标注**（"羽绒服"搜到"轻薄羽绒外套"要写"这是按羽绒服检索到的同类款"）。
+仅靠提示词软约束时，模型仍可能排出超 `trip_cap` 的行程或单日超 840 分钟的长途返程日，且 `shop` 按原 `gear_cap` 消费会导致总预算爆表：
 
-### 选品：打分兜底 + 模型挑款
+- **行程预算与时长硬上限**：`plan` 补齐估算后执行 `_enforce_trip_budget_cap`（按活动花费从高到低裁减，但保留每日至少一项）与 `_enforce_day_time_cap`（控制单日耗时上限，避免返程航班日误判不可行）；
+- **`all_in` 口径装备收口**：`shop` 在总预算含装备（`all_in`）时，可用装备额度取 `min(gear_cap, budget - itinerary.total_cost)`，防止行程与装备各自按原上限花钱叠加爆表；
+- **纯旅行精简提示词与超时预算**：`with_gear=False`（`travel` 路径）不往规划提示词塞商品目录摘要和装备建议要求，减轻 token 与耗时；主模型与 `plan` 节点同时放宽超时预算，避免慢思考模型尚未返回就被误降级到兜底行程；
+- **SQL 白名单补全**：`retrieval/sql_safety.py` 放行 `products.specs` 与 `products.lead_time_days`，避免 NL2SQL 查询规格或到货天数被权限拦截。
 
-用户点名"一套衣服"时，模型挑款仍看全部女装候选（连衣裙/半裙/上衣），但打分兜底在预算够连衣裙时会收敛到连衣裙——否则"一套"会退成半裙。`GearShopper._pick_candidates` 只影响兜底，不影响模型看到的候选。
+## 统一选品引擎与混合检索架构（`app/selection/`）
 
-候选由检索+打分裁剪，最后的"选哪一件"可以交给模型（`app/trip_gear/select_by_model.py`），
-也可以退回打分（`select.py`）。默认开，`SMARTLIFE_MODEL_SELECT=0` 关闭。
+纯购物（`shopping` 子图，除订单/均价/最贵最便宜等统计聚合继续走 NL2SQL 外）与出行装备/穿搭选型（`trip_gear` 的 `shop` 节点）现已合并为**同一套统一选品引擎** `SelectionEngine`。
 
-成本控制是设计的一部分，不是事后优化：
+### 三层数据源分工
 
-- **一次调用挑完**，不是每件装备一次：十来项装备只问一遍；
-- **模型只做四选一**：候选已由 `select.rank` 裁到每项最多 4 个，模型不参与检索；
-- **没有选择就不问**：候选少于 2 个的项直接走打分；
-- **只给 id / 名称 / 价格 / 至多三个参数**，不给完整描述；
-- **结果缓存一小时**（同一组候选 id + 预算），重复行程不再付费；
-- **任何异常都回落**：超时、选错 id、超预算、商品被别项占用 → 打分结果照常出。
+| 需求类型 | 数据源与技术 | 职责边界 |
+|---|---|---|
+| 开放域选品 / 穿搭 / 出行装备 | **混合检索**（ChromaDB `products_v1` 语义向量 + SQLite FTS5 2-gram 字面 + SQL 硬过滤与回表） | 接住“法式小香风 / 立领风衣 / 演唱会装备”等开放词，同时严格保证有货、非童装、预算与物理规格 |
+| 订单查询 / 价格统计 / 聚合排序 | **SQLite + NL2SQL**（`order_repository` / `nl2sql.py`） | 精确事务与结构化聚合，强制按 `actor_id` 隔离 |
+| 旅游攻略 / 售后政策 / FAQ | **文本 RAG**（ChromaDB 文本集合 + Rerank） | 非结构化长文本检索 |
 
-量级：每次出行 1 次调用、约 1k token；逐件调用是 10 次调用、6k+ token，
-差一个数量级，且**不随商品库变大而增长**（候选数与商品数无关）。
+### 动静分离与 5 步选品漏斗
+
+**核心原则**：商品入库侧 **0 LLM Token**（1 件商品 = 1 条客观物理向量，绝不离线逐条调 LLM 写画像，也不维护人工流行标签）；把开放域风格/套装理解全部放在**查询侧 1 次小模型调用**（成本与商品库规模解耦）。
+
+```text
+用户原话 + 场景上下文（行程活动/境外/天气/已有物品/剩余预算）
+  │
+  ▼ ① Query Planner（app/selection/planner.py，1 次小模型 LLM）
+      输出两层结构：styling_plan_summary（不受库存局限的整体方案）+ ItemNeed[]（7 字段固定 Schema）
+      · 抽象概念 → 客观物理特征翻译（如“法式小香风”→ 粗花呢、圆领、短外套、珍珠扣 + 高腰半身裙）
+      · 套装互斥方案（同 group_id 拆 onepiece 连衣裙 vs combo 外套+半身裙）
+      · 硬过滤抽取（audience 人群门禁、in_stock、max_price、must_specs）
+  │
+  ▼ ② 双路并联召回（app/selection/retriever.py，毫秒级）
+      ├─ 向量路：1 次 batch Embedding API → ChromaDB products_v1 Top 20（metadata 过滤库存/童装/价格）
+      └─ 字面路：SQLite FTS5 2-gram Top 20（JOIN products 过滤库存/童装/价格；全词不足 5 条自动拆词补捞）
+      （精确路有效候选 < 5 条时，自动触发 1 次 relaxed_queries 放宽补捞）
+  │
+  ▼ ③ RRF 1:1 等权融合去重 + SQL 回表（→ Top 15）
+      RRF(d) = 1/(60 + rank_vec) + 1/(60 + rank_fts) + (0.005 if exact else 0)
+      按去重后的 Top 15 product_id 回 SQLite products 主表取最新权威价格、库存、到货天数与 specs JSON
+  │
+  ▼ ④ Cross-Encoder Rerank 精排（复用 app/retrieval/reranker.py → Top 5）
+      未加载模型时降级为 RRF×10 + 关键词命中率×0.35 + 向量相似度×0.25；
+      带数值硬规格（温标/防水/容量）的户外项优先保送达标候选进 Top 5
+  │
+  ▼ ⑤ 大模型三态终审（app/selection/judge.py，1 次打包 LLM）
+      每项强制判三态：
+      · exact（精准命中）
+      · substitute（近似/组合替代，必填 difference_note 明说客观差异）
+      · no_match（本店暂无同款，selected_product=None，必填 external_advice 站外选购建议，绝不硬凑）
+```
+
+### 行程侧 100% 交由 Query Planner 与通用物理红线校验
+- 规划提示词（`trip_gear/service.py`）不再塞全量静态 `catalog_digest()`；
+- `trip_gear/gear.py` 已移除所有手写场景硬塞规则（露营三大件/水上/正式场合/徒步/乘机/AQI/儿童），仅保留用户点名购买透传；**所有场景装备与穿搭 100% 交由 `SelectionEngine` 的 Query Planner 自主拆解**；
+- **槽位推导硬红线 + 通用 `_min / _max` 物理红线校验**：商品库 `specs` JSON 只存商品真实客观参数；硬红线不绑定生活场景，而是由两层组成：
+  1. **槽位/工具确定性推导**（不靠大模型记性）：`budget`（总预算）、`stock`（实时库存）、`start_date`（交期/自提）、`days`（天数与时间冲突）、`with_kids`（童装门禁）、`min_temp_c`/`people`（低温睡袋温标/防潮垫热阻/帐篷人数）、`transport == "flight"`（民航随身充电宝 `wh ≤ 100`、登机箱 `cabin_size_inch ≤ 20`）；
+  2. **Query Planner 白名单动态补充**：大模型结合上下文按需声明 `must_specs`（`_min`/`_max`），普通场景留空 `{}`；下游 `retriever._passes_hard_specs` 与 `spec_match.requirements_from_gear` 用同一套通用比大小引擎做召回保护与三态硬校验（`ok` / `insufficient` / `unknown`）；
+- 旧的 `trip_gear/shopping.py` + `select.py` + `select_by_model.py` 仅在离线单测注入 fake `product_search` 或显式关闭 `SMARTLIFE_UNIFIED_SELECTION=0` 时作为兼容回落。
 
 ### 已有装备与清单口径
 
@@ -411,13 +504,12 @@ derive → budget_split → plan → gear → owned → shop → verify ─┬�
 清单里也不再有"自备"分区：身份证/手机这类底座既不是商品、也不是用户声明的
 已有物品，老版本把它们写死在 `BASE_ITEMS` 里每次必加，现在整块删掉。
 
-### 用户点名的购买需求：跨追问保留，不静默丢
+### 开放集点名购买与取消温度/天数硬塞衣物
 
-"女生想买一套衣服带去海边"不是从"海边"反推出来的装备，而是用户点名要买的。`slots` 之外由 `constraints.parse_purchase_items` 抽成 `TripFacts.purchase_items`，并写一条 `点名购买：…` 约束；`derive` 在追问轮从 `history_text` 把上一轮的购买项合并回来（`_merge_facts` 也要合并），否则 `state["user_message"]` 只剩"预算分配：90"，gear 永远看不到。
-
-`gear.derive_gear` 把购买项映射成商品库类目 `女装`，打 `user_requested=True`；检索时"女装"命中连衣裙/半裙/上衣，由选品模型按场景挑（`select_by_model` 的系统提示要求"一套衣服"优先连衣裙）。`GearShopper.fill` 的预算省略循环**不砍 `user_requested`**：额度不够时先砍可选装备；真装不下就留在清单里标"预算不足，用户点名需保留"，由 verify 披露，而不是从末尾静默删掉。
-
-点名的“一套衣服”如果只选到半裙/上衣、连衣裙被额度省略，`verify` 会补一条 minor “装备：女装 未选到连衣裙”，03 脚注写“想保留连衣裙/泳衣：把装备占比调高（如 20%），或去掉雨伞/防晒”。不替用户硬选，但必须把取舍说出来。
+- **开放集点名购买**：除了“女生想买一套衣服”映射到 `女装` 外，新增 `app/nlu/purchase.py` 按句式抽开放集点名目标（如“黑色毛衣 / 牛仔裙 / 中山装 / 燕尾服”），抽地名前先遮盖这类服饰名防误切（“中山装”不再拆出“中山”）；`GearShopper.fill` 对未入库点名件不再静默丢弃，保留进清单并标 `商品库暂未匹配`。
+- **取消温度/天数硬塞衣物**：`gear.py` 删除了 `≤10℃` 必加羽绒服、`≥40%` 降水必加登山鞋、`≥3天` 必加 `T恤×(N-1)` 等硬塞规则，仅保留用户点名、露营/安全/合规与明确专项活动（水上/正式场合/徒步）；穿衣与搭配交还规划模型按 `catalog_digest` 自由建议并写明具体触发依据。
+- **跨追问保留**：`constraints.parse_purchase_items` 抽成 `TripFacts.purchase_items` + `点名购买：…` 约束，`derive` 与 `_merge_facts` 跨追问轮合并，避免被“预算分配：90”吃掉；`GearShopper.fill` 预算省略循环不砍 `user_requested`，额度真装不下时留在清单里标"预算不足，用户点名需保留"，由 verify 披露。
+- 点名的“一套衣服”如果只选到半裙/上衣、连衣裙被额度省略，`verify` 会补一条 minor “装备：女装 未选到连衣裙”，03 脚注写“想保留连衣裙/泳衣：把装备占比调高（如 20%），或去掉雨伞/防晒”。不替用户硬选，但必须把取舍说出来。
 
 ### 选品的人群过滤
 
@@ -526,30 +618,26 @@ Photon 有四个必须知道的行为：
 手工验证（会联网，不属于评测）：`python scripts/verify_external_tools.py`，
 覆盖天气、路线、活动，以及东京/纽约/圣托里尼三个地名的解析正确性。
 
-## 商品目录
+## 商品目录与双索引（6000 件全品类）
 
-`data/products.db` 是**自建目录**，不是外部电商数据；它不进版本库，按 README「初始化示例数据库」
-的四条命令重建（init_db → migrate_product_specs → add_outdoor_products → generate_catalog）。
+`data/products.db` 是**自建全品类商品主库**（不进版本库），由 `scripts/generate_catalog_v2.py` 确定性、零 LLM Token 一键生成（重建前自动备份旧库，独立于 `accounts.db`，同步生成对应评价与种子订单）：
 
-| 来源 | 数量 | 说明 |
-|---|---|---|
-| `seed` | 36 | 早期手工写的种子商品（真实品牌与价格，作为参照） |
-| `generated` | 2000 | `scripts/generate_catalog.py` 按矩阵生成，带规格与评价 |
+| 一级类目 | 数量 | 覆盖重点 |
+|---|---:|---|
+| 服装（女装/男装/正装礼服/童装） | 2,700 | 客观物理属性（颜色/材质/领型/版型/细节/人群），**不打“小香风/老钱风”等作弊流行标签** |
+| 户外（露营/登山/水上） | 1,600 | 保留温标、防水指数、容量、人数等数值 `specs` JSON，支撑硬约束校验与消融实验 |
+| 鞋靴配饰 | 700 | 运动鞋、登山鞋、皮鞋靴子、包袋、帽子、墨镜、围巾首饰 |
+| 旅行日用与数码 | 600 | 行李箱、充电宝、转换插头、洗漱分装、颈枕眼罩、常备药与防晒 |
+| 活动周边 | 400 | 音乐节/演唱会高频项（便携折叠凳、野餐垫、望远镜、降噪耳塞、一次性雨衣、防晒冰袖等） |
+| **合计** | **6,000** | 故意留白 **汉服/马面裙、哥特洛丽塔裙、单板滑雪护具** 3 个小众品类，专门评测 `no_match` 严格诚实拒答 |
 
-生成是**确定性的、零 token**：名称按电商真实写法「品牌 + 系列 + 品类叫法 + 颜色/版本」
-（`牧高笛 云尚 双人帐篷 卡其`），价格随档位，规格随品类，
-评价由「方面 × 情感 × 证据」拼成，并且**绑定商品真实规格**（防水 20000mm、温标 -5℃）。
-评价不是随机句子：同一商品的 5 条不撞方面，正面/中评/差评比例由档位质量决定，负面评价
-只出现在属性确实弱的商品上——否则检索会答出自相矛盾的结果。
+### 双索引构建与增量更新
 
-评价去重靠「情境前缀 + 正文 + 收尾」三层拼装，实测一万条里唯一文本约 74%（纯句子池
-会掉到 2%，一万条评价只有两百种说法）。重跑安全：按名称判重，改库前自动备份；
-`--replace-generated` 会先删掉上一批生成数据再灌入（同样先备份）。
-
-**生成器里的 `_descriptor()` 只决定"这件商品叫什么"**，不再承担"把内部装备名
-翻译成商品词"的职责——装备派生（`trip_gear/gear.py`）已经直接使用商品词
-（羽绒服 / T恤 / 登山鞋 / 雨伞 / 儿童）。这样新增商品只需要按品类命名，
-不需要同步改一张装备名映射表；库里没有的品类，检索不到就不会出现在清单里。
+1. **商品向量索引（ChromaDB `products_v1`，`app/selection/product_index.py`）**：
+   - 每件商品只生成 **1 条客观文本向量**（`品牌 品名 | 类目 | 人群 | specs | 描述`），metadata 存 `product_id / price / stock / is_kids / audience / content_hash`；
+   - 运行 `python scripts/build_product_vectors.py` 按 `content_hash` 增量构建（6000 件 batch 约 1–2 分钟），`--stats` 查看索引健康度。
+2. **字面 2-gram 倒排索引（SQLite FTS5，`app/retrieval/search_index.py`）**：
+   - 运行 `python scripts/build_product_index.py` 维护，与向量索引并联兜底精确词。
 
 ## 记忆提取的位置
 
@@ -752,9 +840,16 @@ trip_gear / travel 仍用 `plan_result` 渲染 01–05 面板。
 6. **逐日行程里必须有住宿与大交通**：住宿每天一行（最后一晚没有），大交通若模型
    没写进条目，就在第 1 天挂一行"城际交通（估算）"并标明往返——两块的金额之和
    等于面板合计，逐日小计加起来也对得上。
-7. **工具卡片写查询、命中数和耗时**：`rag` / `nl2sql` 的 `input` 是查询本身
-   （`查询「杭州 三天 攻略」`），`output` 是 `命中 N 条`，另带 `elapsed_ms`。
-   以前写"返回 2 条文档"，看着像结论而不是查询，用户没法判断这次检索到底查了什么。
+7. **全链路 10 类独立持久留痕卡片（不覆盖上一步、实时追加、历史永久可回看）**：
+   - `agent_route`（Agent 路由与数据通路决策：分派目标、商品触发级、选统一选品混合检索 / NL2SQL / 文本 RAG）；
+   - `external_facts`（外部实时事实：逐日天气、AQI、汇率、法定假日、时差）；
+   - `plan_budget_control`（行程估算构成与预算/时长硬上限裁减情况）；
+   - `owned_audit`（已有物品三源核对：当前对话 + 长期记忆 + 历史订单表）；
+   - `selection_planner` → `selection_recall` → `selection_rerank` → `selection_judge`（选品 ①–④ 独立留痕：需求拆解与物理红线、向量/FTS5 双路召回数与放宽、RRF 1:1 权重与 Top 候选各路得分、大模型三态终审结论）；
+   - `verify_audit`（确定性硬约束与槽位红线逐项核验结论与问题明细）；
+   - `budget_optimize`（余额自动升级或超支自动修复动作明细）；
+   - `rag` / `nl2sql`（文本 RAG 与结构化 SQL 查询的查询词、命中数与耗时）；
+   - 分类卡片显示「商品触发：显式购买 / 被动确认 / 不触发（附理由）」，全部 `tool_call` 事件自动写入 `conversations.db`，切回历史会话随时展开复盘。
 
 这两项都是**只读展示**：展示层拿不到的字段缺省即可，绝不因为缺字段改变检索或判定。
 
@@ -914,14 +1009,53 @@ Agent 的编排与工具都写在仓库里，因为它们依赖 `TurnContext` / 
 
 依赖注入：生产从 `services` 取能力；测试用 `TurnContext.extra` 覆盖 `planner` / `product_search` / `weather_lookup` / `memory_loader` / `max_revisions` 等。
 
+## 统一选品引擎与三级触发机制（v2.0）
+
+为突破封闭域词表与纯字面检索的天花板，系统在「何时触发商品」与「如何从商品库选品」两条主干上升级为动静分离的开放域架构（设计蓝图见 [开放域选品与触发机制重构设计.md](开放域选品与触发机制重构设计.md)）：
+
+### 1. 三级商品触发与被动确认（`app/classifier.py` + `app/graphs/nodes.py`）
+
+`ClassificationResult` 新增正交字段 `commerce_trigger`（`explicit` / `confirm` / `none`）与 `trigger_reason`：
+
+- **`explicit`**：用户明确表达购买/挑款/穿搭或装备规划诉求 → 纯购物直接走统一选品引擎；带出行则路由至 `trip_gear`（`with_gear=True`）。
+- **`confirm`**：活动具有高概率场景缺口但用户未明说买东西（如户外音乐节、演唱会、徒步等）→ 首轮路由至 `travel`（`with_gear=False`，不强制 `budget_split`、不硬塞商品），在 `finalize` 附带 `optional_commerce_prompt`，UI 底部展示「帮我配一套 / 不用了」轻量确认条。
+- **`none`**：日常短时室内活动（看电影、吃火锅）、纯问答或客服订单查询 → 完全不触发商品区。
+
+### 2. 统一选品引擎（`app/selection/`）
+
+纯购物（`shopping` 子图，保留订单/统计/聚合类走 NL2SQL）与出行装备选品（`trip_gear` 子图 `shop` 节点）共用同一套 5 步选品漏斗：
+
+1. **Query Planner（`selection/planner.py`，1 次 LLM）**：不向 prompt 塞商品目录摘要，先输出不受库存限制的整体方案 `styling_plan_summary`，再拆解最多 12 项固定 Schema 的 `ItemNeed`（支持套装互斥组 `group_id`/`option_id`、抽象风格实时翻译为客观物理检索词 `exact_queries`/`relaxed_queries`、未提儿童时强锁非童装门禁）。
+2. **双路并发召回 + 自动放宽（`selection/retriever.py`）**：将所有 `exact_queries` 打包为 1 次 batch Embedding，并发查询 ChromaDB `products_v1`（Top 20，下推 `stock > 0` 与 `is_kids == False`）+ SQLite FTS5 2-gram（Top 20）；精确路有效候选不足 5 条时自动触发最多 1 次 `relaxed_queries` 补捞并标 `retrieval_tier="relaxed"`。
+3. **RRF 倒数排名融合（< 1ms）**：按 `1/(60+rank)` 融合去重并截断至 Top 15。
+4. **Cross-Encoder Rerank 精排 + 硬规格预保护**：复用 `app/retrieval/reranker.py` 压缩至 Top 5，同时对户外数值硬规格（温标、防水、人数、容量）达标候选做预保护。
+5. **终审与三态分级（`selection/judge.py`，1 次打包 LLM + 代码防幻觉兜底）**：每项严格输出 `exact`（精准命中）/ `substitute`（近似替代，必填客观差异 `difference_note`）/ `no_match`（本店暂无同款，强制 `selected_product_id=None` 且必填站外选购建议 `external_advice`）；自动完成互斥组择优、防重复占用、防越界 ID 幻觉与预算降档兜底。
+
+### 3. 6000 件全品类客观属性商品库与双索引
+
+- `scripts/generate_catalog_v2.py`：0 LLM Token 确定性生成 6000 件 9 大类商品（女装 1200、男装 900、正装礼服 300、童装 300、鞋靴配饰 700、户外露营 1000、户外登山与水上 600、活动周边 400、旅行日用与数码 600）+ 评价 + 种子订单；改库前自动备份为 `products.db.backup-v2-*`；严禁打流行风格作弊标签，并故意留白汉服/马面裙、哥特洛丽塔裙、单板滑雪护具 3 个小众品类用于评测 `no_match`。
+- `app/selection/product_index.py` + `scripts/build_product_vectors.py`：ChromaDB 独立 collection `products_v1`（`cosine` 距离，独立 manifest，支持 `content_hash` 增量同步与断点续跑）；与 `scripts/build_product_index.py` 的 FTS5 2-gram 倒排索引配合形成双索引。
+- **两层三态 UI**：`app/ui/blocks.py` 的 `selection_blocks()` 与 `app/ui/theme.py` 的 `_cards_block_html()` 渲染「整体方案建议」+ 绿色 `exact` / 琥珀色 `substitute`（含差异提示条）/ 灰色 `no_match`（含站外选购建议条）。
+- **开放域评测**：`data/evaluation/selection_open_domain.jsonl`（20 条人工标注场景）+ `scripts/eval_selection.py`，实测留白品类 `no_match` 识别率 100%、成人请求童装误推率 0%、单次混合检索 P95 约 550ms。
+
 ## 文件速查
 
 | 文件 | 职责 |
 |---|---|
+| `selection/models.py` | 统一选品引擎固定 Schema（`ItemNeed` / `QueryPlan` / `CandidateItem` / `ItemDecision` / `SelectionResult`） |
+| `selection/product_index.py` | ChromaDB `products_v1` 商品向量索引（0 Token 入库、metadata 硬过滤、`content_hash` 增量更新） |
+| `selection/planner.py` | Query Planner（1 次 LLM：两层方案、套装互斥拆解、风格→客观物理词翻译、童装门禁） |
+| `selection/retriever.py` | 4 级混合召回漏斗（Vector Top20 + FTS5 Top20 + 自动放宽 → RRF Top15 → Rerank Top5） |
+| `selection/judge.py` | 1 次打包 LLM 终审与三态分级（`exact`/`substitute`/`no_match`）+ 代码级防幻觉与预算兜底 |
+| `selection/engine.py` | 统一选品引擎主入口（`shopping` 与 `trip_gear` 共用） |
+| `scripts/generate_catalog_v2.py` | 确定性 0 Token 生成 6000 件全品类客观属性商品库（含自动备份与故意留白） |
+| `scripts/build_product_vectors.py` | 批量/增量构建 `products_v1` 向量索引（支持断点续跑与并发） |
+| `scripts/eval_selection.py` | 开放域选品评测脚本（命中率、`no_match` 诚实拒答率、童装误推率、检索耗时） |
 | `nlu/numerals.py` | 中文数字与金额词法还原 |
 | `nlu/lexicon.py` | 唯一一份词表 |
+| `nlu/purchase.py` | 开放集点名购买抽取与地名遮盖 |
 | `nlu/slots.py` | 槽位抽取（两套模型共用） |
-| `nlu/signals.py` | 意图打分与路由判定 |
+| `nlu/signals.py` | 意图打分、开放集出行结构与路由判定 |
 | `tools/geo.py` | 全球地名解析：别名表 + 择优 + 保守拒答 |
 | `activity_notes.py` | 本地活动资料解析（UI 目录页与工具共用同一份） |
 | `tools/providers.py` | 天气/路线/活动 provider、缓存、熔断 |
@@ -934,7 +1068,16 @@ Agent 的编排与工具都写在仓库里，因为它们依赖 `TurnContext` / 
 | `app/auth/guard.py` | 登录页、门禁、token 续期、退出登录 |
 | `ui/blocks.py` | 回答块构造（只读真实数据，不造字段） |
 | `retrieval/search_index.py` | 商品 2-gram 检索索引（FTS5） |
-| `trip_gear/catalog.py` | 商品库目录摘要（按品类，给模型看） |
+| `selection/models.py` | 统一选品引擎 Schema（`ItemNeed` / `QueryPlan` / `CandidateItem` / `ItemDecision` / `SelectionResult`） |
+| `selection/planner.py` | Query Planner：抽象概念 → 客观物理特征翻译 + 套装互斥拆解 + 人群门禁 |
+| `selection/product_index.py` | 商品向量索引管理（ChromaDB `products_v1`，1 商品 1 客观向量 + `content_hash` 增量更新） |
+| `selection/retriever.py` | 4 级混合检索漏斗（Vector Top20 + FTS5 Top20 + 自动放宽 → RRF 1:1 Top15 + SQL 回表 → Rerank Top5） |
+| `selection/judge.py` | 大模型三态终审（`exact` / `substitute` / `no_match` + 站外建议 + 预算与去重兜底） |
+| `selection/engine.py` | `SelectionEngine` 主入口（串联 5 步漏斗 + 实时进度回调 + 单品级 `item_traces`） |
+| `scripts/generate_catalog_v2.py` | 6000 件全品类客观属性商品库生成器（零 token、含 3 个留白品类） |
+| `scripts/build_product_vectors.py` | 商品向量索引批量/增量构建脚本（`--stats` / `--full`） |
+| `scripts/eval_selection.py` | 开放域选品评测（`data/evaluation/selection_open_domain.jsonl`） |
+| `trip_gear/catalog.py` | 商品库品类统计（已退出规划提示词，仅作辅助统计） |
 | `evaluation/nlu_spec.py` | NLU 场景集加载与评测 |
 | `services/slot_assist.py` | 缺槽位时的小模型补全（默认关闭） |
 | `trip_gear/constraints.py` | 约束派生（规则优先、模型补充） |

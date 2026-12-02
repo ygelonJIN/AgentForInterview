@@ -1,0 +1,20 @@
+{"id": "od-01", "query": "想要一件黑色羊毛毛衣，预算500以内", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["黑", "毛衣"], "forbid_kids": true}
+{"id": "od-02", "query": "想要一件立领风衣，防风中长款", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["风衣"], "forbid_kids": true}
+{"id": "od-03", "query": "需要一套法式小香风穿搭，预算1000左右", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["粗花呢", "外套", "裙"], "forbid_kids": true}
+{"id": "od-04", "query": "周末去户外音乐节，想配一套出片又实用的装备和防晒", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["防晒", "雨衣", "折叠凳", "墨镜", "帽"], "forbid_kids": true}
+{"id": "od-05", "query": "去体育场看演唱会，帮我挑望远镜和降噪耳塞", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["望远镜", "耳塞"], "forbid_kids": true}
+{"id": "od-06", "query": "去川西高寒露营，最低零下10度，帮我挑一条够暖的睡袋", "context": {"weather_summary": "最低-10℃"}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["睡袋"], "expect_max_temp_c": -10, "forbid_kids": true}
+{"id": "od-07", "query": "2个人露营，需要一顶双人防水帐篷和防潮垫", "context": {"people": 2}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["帐篷", "防潮垫"], "forbid_kids": true}
+{"id": "od-08", "query": "买一套织金马面裙汉服去拍古风照片", "context": {}, "expect_all_status": "no_match", "forbid_kids": true}
+{"id": "od-09", "query": "想要一条暗黑系哥特洛丽塔裙参加漫展", "context": {}, "expect_all_status": "no_match", "forbid_kids": true}
+{"id": "od-10", "query": "准备去崇礼滑单板，想买一套单板滑雪护具（护腕护臀护膝）", "context": {}, "expect_all_status": "no_match", "forbid_kids": true}
+{"id": "od-11", "query": "成人男生买件纯棉T恤和直筒牛仔裤，不要童装", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["T恤", "牛仔裤"], "forbid_kids": true}
+{"id": "od-12", "query": "给6岁孩子买一件儿童防风外套和儿童运动鞋", "context": {"with_kids": true}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["儿童"], "forbid_kids": false}
+{"id": "od-13", "query": "下周去海边度假，帮女生买泳衣、防晒霜和墨镜", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["泳衣", "防晒", "墨镜"], "forbid_kids": true}
+{"id": "od-14", "query": "去海外出差一周，需要20寸登机箱、转换插头和登机充电宝", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["行李箱", "转换插头", "充电宝"], "forbid_kids": true}
+{"id": "od-15", "query": "参加朋友婚礼需要一套黑色商务西装和真皮皮鞋", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["西装", "皮鞋"], "forbid_kids": true}
+{"id": "od-16", "query": "去雨崩重装徒步，需要40L以上登山包和防水硬壳冲锋衣", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["登山包", "冲锋衣"], "forbid_kids": true}
+{"id": "od-17", "query": "女生想买件米白色羊绒开衫配高腰阔腿裤，预算900", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["开衫", "毛衣", "针织", "裤"], "forbid_kids": true}
+{"id": "od-18", "query": "买一件中式立领中山装参加正式活动", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["中山装"], "forbid_kids": true}
+{"id": "od-19", "query": "坐长途国际航班，想要护颈枕、遮光眼罩和晕车贴", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["颈枕", "眼罩", "晕车"], "forbid_kids": true}
+{"id": "od-20", "query": "去大理洱海骑行，需要防晒冰袖、防晒帽和偏光墨镜", "context": {}, "expect_any_status": ["exact", "substitute"], "expect_keywords": ["冰袖", "帽", "墨镜"], "forbid_kids": true}

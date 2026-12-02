@@ -54,11 +54,88 @@ _DECISION_SOURCE_LABEL = {
 }
 
 _RETRIEVAL_TEXT = {
+    "unified_selection": "统一选品引擎（向量 + FTS5 + Rerank + 三态终审）",
     "mixed": "混合检索（商品属性 + 评价/攻略）",
     "sql_only": "SQL（商品属性）",
     "rag_only": "RAG（评价/攻略）",
     "none": "无需检索（纯对话）",
 }
+
+_STRUCTURED_SQL_HINTS = (
+    "订单", "物流", "平均价", "均价", "最高价", "最低价", "最贵", "最便宜",
+    "统计", "汇总", "总数", "有多少件", "多少个商品", "按品牌", "按类目", "销量", "库存总",
+)
+
+
+def _is_structured_sql_query(query: str) -> bool:
+    text = str(query or "")
+    return any(hint in text for hint in _STRUCTURED_SQL_HINTS)
+
+
+def _format_selection_markdown(selection_dict: Dict[str, Any]) -> str:
+    """将 SelectionResult 渲染为两层三态 Markdown 正文（零额外模型调用）。"""
+    plan = selection_dict.get("plan") or {}
+    decisions = selection_dict.get("decisions") or []
+    summary = str(plan.get("styling_plan_summary") or "").strip()
+
+    lines: List[str] = []
+    if summary:
+        lines.append("### 整体方案建议")
+        lines.append(summary)
+        lines.append("")
+
+    lines.append("### 站内履约清单")
+    if not decisions:
+        lines.append("暂未拆解出具体采购需求，请补充您想要的品类或场景。")
+        return "\n".join(lines)
+
+    status_label = {
+        "exact": "精准命中",
+        "substitute": "近似替代",
+        "no_match": "本店暂无同款",
+    }
+    total_price = 0.0
+    matched_count = 0
+
+    for d in decisions:
+        st = str(d.get("match_status") or "no_match")
+        badge = status_label.get(st, st)
+        need_name = str(d.get("need_name") or "商品需求")
+        qty = int(d.get("qty") or 1)
+        prod = d.get("selected_product")
+        if prod and st != "no_match":
+            matched_count += 1
+            price = float(prod.get("price") or 0.0)
+            total_price += price * qty
+            brand = str(prod.get("brand") or "")
+            pname = str(prod.get("name") or "")
+            stock = prod.get("stock")
+            lead = prod.get("lead_time_days")
+            meta_parts = [f"¥{price:.0f}"]
+            if qty > 1:
+                meta_parts.append(f"×{qty}")
+            if brand:
+                meta_parts.append(brand)
+            if stock is not None:
+                meta_parts.append(f"库存 {stock}")
+            if lead is not None:
+                meta_parts.append(f"预计 {lead} 天到货")
+            lines.append(f"- **[{badge}] {need_name}** → **{pname}**（{' · '.join(meta_parts)}）")
+            if d.get("match_reason"):
+                lines.append(f"  - 匹配说明：{d['match_reason']}")
+            if st == "substitute" and d.get("difference_note"):
+                lines.append(f"  - 差异提示：{d['difference_note']}")
+        else:
+            lines.append(f"- **[{badge}] {need_name}**")
+            if d.get("external_advice"):
+                lines.append(f"  - 站外选购建议：{d['external_advice']}")
+
+    lines.append("")
+    if matched_count > 0:
+        lines.append(f"**站内已匹配 {matched_count} 项，预估合计 ¥{total_price:,.0f}**（以上商品价格与库存来自平台数据库）。")
+    else:
+        lines.append("当前需求项在本店暂无同款，已按严格诚实原则提供站外选购建议，不强行凑单。")
+    return "\n".join(lines)
 
 
 def describe_retrieval(strategy: Any) -> str:
@@ -353,8 +430,9 @@ class TurnServices:
                 "retrieval": classification.retrieval,
                 "confidence": classification.confidence,
                 "reason": classification.reason,
-                "method": "keyword",
-                **keyword_display(user_message),
+                "commerce_trigger": classification.commerce_trigger,
+                "trigger_reason": classification.trigger_reason,
+                "method": "policy",
             }, step="classify")
 
         return classification
@@ -368,9 +446,14 @@ class TurnServices:
         classification: ClassificationResult,
         queue: EventSink,
     ):
-        """购物子图节点：确定 SQL/RAG 需求和检索策略。"""
+        """购物子图节点：确定走统一选品引擎还是结构化 SQL/RAG 检索。"""
         needs = self._classify_data_needs(user_message, classification)
-        planned_strategy = needs["strategy"]
+        if needs.get("needs_product") and not _is_structured_sql_query(user_message):
+            planned_strategy = "unified_selection"
+            needs["strategy"] = "unified_selection"
+            needs["decision_source_label"] = "统一选品引擎"
+        else:
+            planned_strategy = needs["strategy"]
         # 卡片上写"选了哪条检索"以及"凭什么选它"：RAG 还是 SQL 是这一轮最关键
         # 的一个决定，用户看不到就说不清"为什么只给了评价没有价格"。
         await queue.emit(EventType.STEP, {
@@ -390,7 +473,33 @@ class TurnServices:
         queue: EventSink,
         user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """购物子图节点：执行 SQL/RAG 检索。"""
+        """购物子图节点：执行统一选品引擎或结构化 SQL/RAG 检索。"""
+        if planned_strategy == "unified_selection":
+            from app.selection.engine import get_selection_engine
+
+            async def _on_progress(msg: str) -> None:
+                await queue.emit_thinking(msg, step="retrieval")
+
+            async def _on_stage(payload: Dict[str, Any]) -> None:
+                await _emit_tool_event(queue, payload, step="retrieval")
+
+            engine = get_selection_engine()
+            result = await engine.select(user_message, on_progress=_on_progress, on_stage=_on_stage)
+            trace = result.trace or {}
+            products = [d.selected_product for d in result.decisions if d.selected_product]
+            selection_dict = result.model_dump()
+            return {
+                "needs": needs,
+                "selection_result": selection_dict,
+                "products": products,
+                "product_context": _format_selection_markdown(selection_dict),
+                "review_context": "",
+                "diagnostics": [],
+                "source_status": {"selection": "ok"},
+                "source_errors": {},
+                "source_timings_ms": {"selection": trace.get("total_ms", 0.0)},
+                "partial": False,
+            }
         return await self._smart_retrieve(
             user_message,
             planned_strategy,
@@ -410,7 +519,14 @@ class TurnServices:
         validation_feedback: str = "",
         constraints: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """购物子图节点：构建上下文并流式生成回答。"""
+        """购物子图节点：构建上下文并生成回答（统一选品模式直接输出结构化两层结果）。"""
+        if isinstance(retrieval, dict) and retrieval.get("selection_result"):
+            await queue.emit(EventType.STEP, {
+                "step": 3, "total": 4,
+                "name": "生成回复",
+                "description": "生成两层三态选品说明（方案层 + 站内履约层）",
+            }, step="generate")
+            return _format_selection_markdown(retrieval["selection_result"])
         chat_history = self.get_chat_history(thread_id)
         cross_memories = []
         if self.long_term_memory:
@@ -509,6 +625,18 @@ class TurnServices:
             raise ValueError("检索结果格式错误")
 
         response = response.strip()
+        if retrieval.get("selection_result"):
+            products = retrieval.get("products") or []
+            known_names = [
+                str(product.get("name", "")).strip()
+                for product in products
+                if isinstance(product, dict) and str(product.get("name", "")).strip()
+            ]
+            if known_names and not any(name in response for name in known_names):
+                raise ValueError("回答必须至少引用一个检索到的真实商品名称")
+            if not known_names and not any(m in response for m in ("暂无同款", "暂未找到", "站外选购")):
+                raise ValueError("本店暂无同款时必须如实披露并提供站外选购建议")
+            return
         needs = retrieval.get("needs") or {}
         if retrieval.get("unanswerable"):
             disclosed = any(marker in response for marker in ("无法", "不完整", "不可用", "失败"))

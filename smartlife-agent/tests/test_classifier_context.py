@@ -94,48 +94,49 @@ def test_streaming_context_fallback_emits_context_method():
     assert queue.events[-1][1]["method"] == "context"
 
 
-def test_budget_bounded_multi_day_trip_is_travel_plan_not_product_search():
-    classifier = _classifier()
+def test_budget_bounded_multi_day_trip_goes_through_llm_and_preserves_commerce_trigger():
+    """取消关键词直通后，哪怕命中地名+天数也走小模型分诊，并正确透传 commerce_trigger。"""
+    class _ConfirmChain:
+        async def ainvoke(self, values):
+            return SimpleNamespace(
+                content=(
+                    '{"route":"plan_and_execute","intent":"travel","intents":["travel"],'
+                    '"primary_intent":"travel","intent_scores":{"travel":0.92},'
+                    '"sub_intent":"plan_trip","retrieval":"rag_only","confidence":0.92,'
+                    '"reason":"多天出行规划","commerce_trigger":"confirm",'
+                    '"trigger_reason":"户外音乐节可能涉及防晒、便携装备或穿搭需求"}'
+                )
+            )
+
+    classifier = UnifiedClassifier.__new__(UnifiedClassifier)
+    classifier._chain = _ConfirmChain()
     queue = _Queue()
 
     result = asyncio.run(classifier.aclassify_streaming(
-        "我要去上海，预算3000块钱玩5天",
+        "我要去广州参加音乐节，3天",
         queue,
     ))
 
     assert result.intent == "travel"
     assert result.route == "plan_and_execute"
     assert result.sub_intent == "plan_trip"
-    assert result.retrieval == "rag_only"
+    assert result.commerce_trigger == "confirm"
+    assert "音乐节" in result.trigger_reason
 
     payload = queue.events[-1][1]
-    assert payload == {
-        "route": "plan_and_execute",
-        "intent": "travel",
-        "sub_intent": "plan_trip",
-        "retrieval": "rag_only",
-        "confidence": 0.85,
-        "reason": "关键词匹配 (2 个关键词命中, 含弱购物词 2)",
-        "from": "keyword",
-        "strength": "strong",
-        "method": "keyword",
-        # 过程卡片要摊开"命中了哪几个词"，所以证据随事件一起出去
-        "keyword_hits": {
-            "travel": ["上海", "玩5天"],
-            "shopping_weak": ["预算", "块钱"],
-        },
-        "keyword_scores": {
-            "shopping": 0.8,
-            "travel": 2.2,
-            "customer_service": 0.0,
-            "general": 0.0,
-        },
-        "keyword_ready": {
-            "shopping": False,
-            "travel": True,
-            "customer_service": False,
-        },
-    }
+    assert payload["method"] == "llm"
+    assert payload["commerce_trigger"] == "confirm"
+    assert "音乐节" in payload["trigger_reason"]
+    assert "keyword_scores" not in payload
+
+
+def test_keyword_fallback_still_recovers_when_models_fail():
+    """模型全挂时，关键词层作为灾备兜底仍能把多天旅行稳稳兜成 travel。"""
+    fallback = UnifiedClassifier._fallback("timeout", "我要去上海，预算3000块钱玩5天")
+    assert fallback.intent == "travel"
+    assert fallback.route == "plan_and_execute"
+    assert fallback.sub_intent == "plan_trip"
+    assert fallback.retrieval == "rag_only"
 
 
 def test_travel_scene_overrides_product_sql_classification():

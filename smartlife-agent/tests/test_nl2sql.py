@@ -83,7 +83,7 @@ def test_required_products():
     import sqlite3
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    required = ["跑步鞋", "登山杖", "帐篷", "睡袋", "iPhone", "小米14", "连衣裙", "瑜伽服"]
+    required = ["跑步鞋", "登山杖", "帐篷", "睡袋", "充电宝", "行李箱", "连衣裙", "风衣"]
     for name in required:
         c.execute("SELECT COUNT(*) FROM products WHERE name LIKE ?", (f"%{name}%",))
         count = c.fetchone()[0]
