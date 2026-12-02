@@ -334,10 +334,20 @@ def judge(
             alternatives=chosen,
         )
 
-    # 只剩预算问题且省不回来：问用户"减哪一块"，不提议放宽预算——
-    # 预算按硬约束执行，放宽是用户自己的决定，不该由系统先开口。
+    # 预算缺口经自动修复仍补不上（刚性花费已超出预算）：直接判不可行并如实披露，
+    # 不再弹出"少玩一天 / 砍掉最贵的一项"的事后硬砍追问卡。
+    if deficit > 0:
+        return Verdict(
+            state="infeasible",
+            blocking=blocking,
+            violation_terms=terms,
+            violation_cost=violation_cost,
+            tau=tau_value,
+            best_cost=0.0,
+        )
+
     risky = [item for item in gaps(constraints, issues) if item.get("risk")]
-    if not risky and deficit <= 0:
+    if not risky:
         return Verdict(
             state="infeasible",
             blocking=blocking,
@@ -346,30 +356,6 @@ def judge(
             tau=tau_value,
         )
     ask = _ask_payload(risky)
-    if deficit > 0:
-        # 只说"还差 477 元"用户没法判断差在哪：他可能盯着行程那一栏（1500），
-        # 而超的是"行程 + 装备"的合计。把实际、上限、超多少一起写出来。
-        worst = max(
-            (issue for issue in critical if is_budget_issue(issue)),
-            key=lambda issue: (budget_deficit([issue])),
-            default=None,
-        )
-        actual, limit = (None, None) if worst is None else (_num(worst.actual), _num(worst.limit))
-        if actual is not None and limit is not None:
-            shortfall = (
-                f"预算 {limit:.0f} 元，实际 {actual:.0f} 元（含行程与装备），"
-                f"超 {deficit:.0f} 元：要在预算内排下，得减一天、换更便宜的住宿，"
-                "或者砍掉一项收费安排。你想减哪一块？"
-            )
-        else:
-            shortfall = f"预算还差 {deficit:.0f} 元：减一天、换更便宜住宿，还是砍掉一项收费安排？"
-        ask = {
-            "question": shortfall + ("；" + ask["question"] if ask["question"] else ""),
-            "missing": list(ask.get("missing") or []),
-            "gap": deficit,
-            "actual": actual,
-            "limit": limit,
-        }
     return Verdict(
         state="needs_input",
         blocking=blocking,

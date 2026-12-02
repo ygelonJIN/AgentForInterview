@@ -125,6 +125,21 @@ _VERIFY_OPTIONS = {
 }
 
 
+def min_trip_pct_for_estimate(
+    budget: float,
+    estimate: Optional[float],
+    step: int = 10,
+) -> int:
+    """按大交通+住宿估算算出行程占比下限（向上取整到步进，封顶 100）。"""
+    if not estimate or estimate <= 0 or not budget or budget <= 0:
+        return 0
+    import math
+
+    ratio = (float(estimate) / float(budget)) * 100.0
+    step_val = max(1, int(step))
+    return min(100, int(math.ceil(ratio / step_val - 1e-9)) * step_val)
+
+
 def budget_split_questions(
     budget: float,
     estimate: Optional[float] = None,
@@ -134,9 +149,19 @@ def budget_split_questions(
     0 和 100 是两个端点：0 = 只买装备（走 shopping），100 = 只排行程（走 travel），
     中间才是 trip_gear。滑条比三个选项更能表达"偏一点"这种诉求。
 
-    ``estimate`` 是机票+住宿的估算；界面用它提示"行程额度还不够覆盖这两块"，
-    免得用户选完 90% 才发现机票住宿已经超过行程额度。
+    ``estimate`` 是大交通+住宿的估算；有估算时直接把滑块下限抬到覆盖估算的最低比例，
+    从源头阻止用户滑到"连交通住宿都不够"的区间。
     """
+    step = 10
+    min_pct = min_trip_pct_for_estimate(budget, estimate, step=step)
+    default_pct = max(80, min_pct)
+    if min_pct > 0 and estimate is not None:
+        hint = (
+            f"大交通+住宿估算约 ¥{float(estimate):,.0f}，行程占比最低 {min_pct}%"
+            "（100% = 只排行程）"
+        )
+    else:
+        hint = "只定比例，不改金额：0 = 只买商品（装备），100 = 只排行程"
     question = {
         "key": "budget_split",
         "type": "slider",
@@ -144,11 +169,11 @@ def budget_split_questions(
         "title": f"行程和装备怎么分这 {float(budget):g} 元？",
         "answer_prefix": "预算分配",
         "budget": float(budget),
-        "min": 0,
+        "min": min_pct,
         "max": 100,
-        "step": 10,
-        "default": 80,
-        "hint": "只定比例，不改金额：0 = 只买商品（装备），100 = 只排行程",
+        "step": step,
+        "default": default_pct,
+        "hint": hint,
         "options": [],
         "allow_custom": False,
     }

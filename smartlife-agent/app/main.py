@@ -455,16 +455,23 @@ def render_clarify_card() -> None:
                 )
                 left_slot = left.empty()
                 right_slot = right.empty()
+                min_val = int(question.get("min", 0))
+                max_val = int(question.get("max", 100))
+                default_val = max(min_val, min(max_val, int(question.get("default", 80))))
                 with middle:
-                    value = st.slider(
-                        question.get("title") or key,
-                        min_value=int(question.get("min", 0)),
-                        max_value=int(question.get("max", 100)),
-                        value=int(question.get("default", 80)),
-                        step=int(question.get("step", 10)),
-                        key=f"clarify_slider_{key}",
-                        label_visibility="collapsed",
-                    )
+                    if min_val >= max_val:
+                        value = max_val
+                        st.caption(f"行程占比已锁定 {max_val}%（预算已全部用于大交通与住宿估算）")
+                    else:
+                        value = st.slider(
+                            question.get("title") or key,
+                            min_value=min_val,
+                            max_value=max_val,
+                            value=default_val,
+                            step=int(question.get("step", 10)),
+                            key=f"clarify_slider_{key}",
+                            label_visibility="collapsed",
+                        )
                 budget = question.get("budget")
                 if isinstance(budget, (int, float)) and budget > 0:
                     split = shares(float(budget), int(value))

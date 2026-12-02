@@ -103,13 +103,11 @@ class TestJudge:
         )
         assert verdict.auto_applicable is True
 
-    def test_省不回来就交还给用户取舍(self):
-        # 预算按硬约束执行：修不动时问"减哪一块"，不问"放宽到多少"。
+    def test_省不回来直接判不可行不弹硬砍卡片(self):
+        # 预算缺口经自动修复仍补不上时直接判 infeasible，不弹"少玩一天/砍最贵项"追问卡。
         verdict = judge([], [_budget_issue(3000, 1500)], repair_options=[_option("skip", "营地灯", 100)])
-        assert verdict.state == "needs_input"
-        assert verdict.ask["gap"] == 1500
-        assert "减" in verdict.ask["question"]
-        assert "放宽预算" not in verdict.ask["question"]
+        assert verdict.state == "infeasible"
+        assert not verdict.ask
 
     def test_事实型问题不被信息缺口冲淡(self):
         # 温标不够是确定的，旁边还有"帐篷容量未知"也不能把它降级成"待确认"。
@@ -121,10 +119,10 @@ class TestJudge:
         verdict = judge([constraint], issues)
         assert verdict.state == "infeasible"
 
-    def test_缺信息判为待确认并给出问题(self):
+    def test_仅缺信息无预算缺口时判为待确认(self):
         constraint = Constraint(text="睡袋温标 ≤ -2℃", key="sleeping_bag_temp", status="unverified")
         issues = [
-            _budget_issue(3000, 1500),
+            Issue(constraint="预算：1500 元", actual=1500, limit=1500, severity="critical", code="budget"),
             Issue(constraint="睡袋：温标未知", severity="minor"),
         ]
         verdict = judge([constraint], issues)
@@ -181,7 +179,7 @@ class TestNeedsInputAsk:
     def test_问题里只列真有风险的项(self):
         people = Constraint(text="人数：2 人", key="people", status="unverified")
         bag = Constraint(text="睡袋温标 ≤ -2℃", key="sleeping_bag_temp", status="unverified")
-        verdict = judge([people, bag], [_budget_issue(1800, 1500)])
+        verdict = judge([people, bag], [Issue(constraint="预算：1500 元", actual=1500, limit=1500, severity="critical", code="budget")])
         assert verdict.state == "needs_input"
         assert "人数" not in verdict.ask["question"]
         assert "睡袋温标" in verdict.ask["question"]
@@ -218,14 +216,13 @@ class TestCode优先于文案:
         verdict = judge(
             [],
             [Issue(constraint="总预算 2000 元", actual=2600, limit=2000, code="budget")],
-            repair_options=[_option("skip", "营地灯", 10)],
+            repair_options=[_option("skip", "营地灯", 600)],
         )
-        assert verdict.state == "needs_input"
-        assert verdict.ask["gap"] == 600
+        assert verdict.state == "repairable"
 
     def test_没有code时仍按前缀兜底(self):
-        verdict = judge([], [_budget_issue(1800, 1500)], repair_options=[_option("skip", "x", 10)])
-        assert verdict.state == "needs_input"
+        verdict = judge([], [_budget_issue(1800, 1500)], repair_options=[_option("skip", "x", 300)])
+        assert verdict.state == "repairable"
 
     def test_verify给预算问题打码(self):
         from app.trip_gear.models import DayPlan, Itinerary, ItineraryItem, TripFacts
@@ -251,18 +248,16 @@ class Test追问顺序:
         assert subjects[0] == "必须带儿童安全座椅"
 
 
-class Test预算追问要说清差在哪:
-    def test_写出实际与上限(self):
+class Test预算缺口无法修复时直接判不可行:
+    def test_不弹追问卡且写入blocking(self):
         verdict = judge(
             [],
             [Issue(constraint="预算：2000 元", actual=2477, limit=2000, code="budget")],
             repair_options=[],
         )
-        assert verdict.state == "needs_input"
-        assert "实际 2477 元" in verdict.ask["question"]
-        assert "超 477 元" in verdict.ask["question"]
-        assert verdict.ask["actual"] == 2477
-        assert verdict.ask["limit"] == 2000
+        assert verdict.state == "infeasible"
+        assert "预算：2000 元" in verdict.blocking
+        assert not verdict.ask
 
     def test_没有数字就不编具体差额(self):
         # 数值缺失时 budget_deficit 记 0，不会进"超了 X 元"这条路；

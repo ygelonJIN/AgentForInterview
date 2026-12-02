@@ -1740,7 +1740,7 @@ def plan_panels_html(payload: Dict[str, Any]) -> str:
         ))
     for phrase in ambiguous[:3]:
         alerts.append(alert_html("warn", "待确认", f"你提到过「{phrase}」，但没说具体物品，暂未算作已有。"))
-    cost_html = _violation_html(payload.get("verdict") or {}) + _cost_html(payload.get("verdict") or {})
+    cost_html = _cost_html(payload.get("verdict") or {})
     if alerts or cost_html:
         parts.append(panel_html("05", "校验结果", "确定性规则 · 不依赖模型自审", "".join(alerts) + cost_html))
     # 结论放在最前面：不能等用户自己从 05 的几条 critical 里推断"不可行"。
@@ -1750,48 +1750,6 @@ def plan_panels_html(payload: Dict[str, Any]) -> str:
     # 默认值不是告警，但必须说出口：人数、出发日期都可能只是"先这么算"。
     parts.append(_defaults_note_html(facts))
     return "".join(parts)
-
-
-def _violation_html(verdict: Dict[str, Any]) -> str:
-    """把"违反的加权代价"摊开：权重从哪来、谁排在最前。
-
-    权重 = 硬度 × 来源置信度；它决定披露顺序，不决定可不可行——
-    所以脚下的文案写"只影响排序"，避免把可解释性说成判定依据。
-    """
-    terms = verdict.get("violation_terms") or []
-    if not terms:
-        return ""
-    rows = []
-    for term in terms[:6]:
-        label = str(term.get("label") or "")
-        try:
-            weight = float(term.get("weight") or 0)
-        except (TypeError, ValueError):
-            weight = 0.0
-        try:
-            cost = float(term.get("cost") or 0)
-        except (TypeError, ValueError):
-            cost = 0.0
-        detail = str(term.get("detail") or "")
-        rows.append(
-            '<div class="sl-cost-row">'
-            f"<span>{_e(label)}</span>"
-            f"<b>权重 {weight:.2f}</b>"
-            f"<i>代价 {cost:.2f}</i>"
-            "</div>"
-            + (f'<div class="sl-cost-detail">{_e(detail)}</div>' if detail else "")
-        )
-    try:
-        total_cost = float(verdict.get("violation_cost") or 0)
-    except (TypeError, ValueError):
-        total_cost = 0.0
-    return (
-        '<div class="sl-cost">'
-        '<div class="sl-cost-title">违反代价（代价 = 权重 × 幅度）</div>'
-        + "".join(rows)
-        + f'<div class="sl-cost-foot">合计 {total_cost:.2f} · 权重只影响排序与披露顺序，不决定可不可行</div>'
-        "</div>"
-    )
 
 
 def _cost_html(verdict: Dict[str, Any]) -> str:

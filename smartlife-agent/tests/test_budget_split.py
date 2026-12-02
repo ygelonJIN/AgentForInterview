@@ -67,7 +67,24 @@ def test_budget_split_asks_before_planning():
     assert payload["type"] == "trip_gear_budget_split"
     question = payload["questions"][0]
     assert question["type"] == "slider"
-    assert (question["min"], question["max"], question["step"]) == (0, 100, 10)
+    # 露营 2 人 1 晚估算 ¥100 / ¥3000 ≈ 3.3%，向上取整到步进 10% → 下限锁定 10%
+    assert (question["min"], question["max"], question["step"]) == (10, 100, 10)
+
+
+def test_budget_split_slider_floor_blocks_below_estimate():
+    from app.services.clarify_questions import budget_split_questions
+
+    q = budget_split_questions(5000, estimate=2400)[0]
+    assert q["min"] == 50
+    assert q["default"] == 80
+
+    q_high = budget_split_questions(3000, estimate=2700)[0]
+    assert q_high["min"] == 90
+    assert q_high["default"] == 90
+
+    q_full = budget_split_questions(2000, estimate=2500)[0]
+    assert q_full["min"] == 100
+    assert q_full["default"] == 100
 
 
 def test_resume_applies_chosen_ratio():
@@ -162,16 +179,14 @@ def test_slider_at_100_means_travel_only():
     assert state["itinerary"]["days"], "行程照常生成"
 
 
-def test_slider_at_0_means_gear_only():
-    """滑条拉到 0% 行程 = 只买装备：不排行程，只出装备清单。"""
+def test_slider_below_estimate_is_clamped_to_floor():
+    """有交通/住宿估算时，不能滑到估算以下：即使传 0 也会被兜底钳位到最低占比。"""
     graph, ctx, config, _first = _start("周末两个人去莫干山露营，预算3000", thread="split-0")
     state = asyncio.run(graph.ainvoke(Command(resume="0"), config, context=ctx))
 
-    assert state["split_mode"] == "gear_only"
-    assert not state.get("itinerary"), "不该生成逐日行程"
-    assert state["gear"], "装备清单要照常推出来"
-    assert state["budget_split"]["trip_cap"] == 0.0
-    assert state["budget_split"]["gear_cap"] == 3000.0
+    assert state["split_mode"] == "split"
+    assert state["budget_split"]["trip_cap"] == 300.0
+    assert state["budget_split"]["gear_cap"] == 2700.0
 
 
 def test_panel_total_includes_lodging_like_verify():

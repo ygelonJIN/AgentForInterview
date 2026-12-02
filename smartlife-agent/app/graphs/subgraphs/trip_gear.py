@@ -724,7 +724,10 @@ async def derive(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[st
 
 
 def _enforce_trip_budget_cap(itinerary: Itinerary, facts: TripFacts) -> Itinerary:
-    """估算补齐后若行程仍超上限，优先裁掉非交通、非已订的收费地面项目。"""
+    """估算补齐后若行程仍超上限，先裁非必要收费地面项目，再将剩余收费地面项降为免费游览。
+
+    保证只要刚性底盘（大交通 + 住宿 + 已订票活动）没超预算，地面行程绝不撑爆预算。
+    """
     cap_raw = facts.trip_cap if facts.trip_cap is not None else facts.budget
     if cap_raw is None:
         return itinerary
@@ -749,6 +752,21 @@ def _enforce_trip_budget_cap(itinerary: Itinerary, facts: TripFacts) -> Itinerar
             break
         day, item = max(reducible, key=lambda pair: float(pair[1].cost or 0))
         day.items.remove(item)
+
+    # 若裁完多条后仍超预算（例如某天只剩 1 项收费活动），将其降为免费安排而不是留着超支。
+    while total_cost(itinerary) > cap + 1e-6:
+        remaining = [
+            item
+            for day in itinerary.days
+            for item in day.items
+            if float(item.cost or 0) > 0
+            and not _is_transport_item(item)
+            and not any(title in str(item.activity or "") for title in booked)
+        ]
+        if not remaining:
+            break
+        victim = max(remaining, key=lambda item: float(item.cost or 0))
+        victim.cost = 0.0
     return itinerary
 
 
@@ -1507,34 +1525,6 @@ async def verify_clarify(state: TripGearState, runtime: Runtime[TurnContext]) ->
     rounds = int(state.get("clarify_rounds", 0))
     facts = TripFacts.model_validate(state["facts"])
     questions = build_questions(missing, facts)
-    # 预算缺口是"放宽多少"的选择题：给三档金额，点一下就能重算，
-    # 不用让用户自己想"填多少才够"。
-    gap = float(ask.get("gap") or 0)
-    if gap > 0 and facts.budget:
-        need = float(facts.budget) + gap
-
-        def _ceil500(value: float) -> int:
-            return int((value + 499) // 500 * 500)
-
-        amounts = [_ceil500(need), _ceil500(need + 1000), _ceil500(need + 2000)]
-        actual = ask.get("actual")
-        limit = ask.get("limit")
-        if actual is not None and limit is not None:
-            title = f"预算超了 {gap:.0f} 元（实际 {float(actual):.0f} / 预算 {float(limit):.0f}），减哪一块？"
-        else:
-            title = f"预算还差 {gap:.0f} 元，减哪一块？"
-        # 不提供"放宽到多少"：预算按硬约束执行，系统只提议怎么在额度内排下。
-        # 用户想放宽会自己说，不该由系统先把口子开了。
-        questions.insert(0, {
-            "key": "budget",
-            "title": title,
-            "answer_prefix": "",
-            "options": [
-                {"label": "少玩一天", "value": "少玩一天"},
-                {"label": "砍掉最贵的一项", "value": "砍掉最贵的一项"},
-            ],
-            "allow_custom": True,
-        })
 
     answer = interrupt(
         {
@@ -1577,17 +1567,6 @@ async def verify_clarify(state: TripGearState, runtime: Runtime[TurnContext]) ->
     items = _gear_items(state)
     _apply_specs_from_text(items, text)
 
-    cut = _apply_budget_cut(text, state, merged)
-    if cut:
-        # 天数变了，清单里那句"玩 N 天"也要跟着改，否则面板和实际对不上。
-        for constraint in constraints:
-            if constraint.key == "days" and merged.days:
-                constraint.text = f"玩 {int(merged.days)} 天"
-        await _notify(
-            state, runtime, "verify",
-            "已按你的选择缩减：" + ("少玩一天" if cut["cut"] == "day" else "砍掉最贵的一项"),
-        )
-
     await _notify(state, runtime, "verify", f"已收到补充，重新校验（第 {rounds + 1} 轮）")
     payload = {
         "facts": merged.model_dump(),
@@ -1597,8 +1576,6 @@ async def verify_clarify(state: TripGearState, runtime: Runtime[TurnContext]) ->
         "status": "budget_changed" if budget_changed else "verify_clarified",
         "budget_split": {} if budget_changed else state.get("budget_split"),
     }
-    if cut:
-        payload["itinerary"] = cut["itinerary"]
     if budget_changed:
         # 预算变了，旧商品/旧修复/旧结论全部作废：不清理的话新额度 700
         # 会沿用旧方案里 1106 的商品，shop 看到 name 已存在就不再校验额度。
@@ -1611,43 +1588,6 @@ async def verify_clarify(state: TripGearState, runtime: Runtime[TurnContext]) ->
             "confirm_options": [],
         })
     return payload
-
-
-def _apply_budget_cut(text: str, state: Dict[str, Any], facts: TripFacts) -> Optional[Dict[str, Any]]:
-    """把"减一天 / 砍掉最贵的一项"真的落到行程上。
-
-    预算按硬约束执行：系统只提议在额度内怎么排，不提议放宽预算。
-    这两刀是用户点一下就能执行的，否则问完还是原样，等于白问。
-    """
-    if not state.get("itinerary"):
-        return None
-    itinerary = Itinerary.model_validate(state["itinerary"])
-    value = str(text or "")
-
-    if any(word in value for word in ("少玩一天", "减一天", "少一天", "去掉一天", "砍掉一天")):
-        if len(itinerary.days) <= 1:
-            return None
-        itinerary.days.pop()
-        # 新的最后一天是返程日，不再计入住宿费
-        itinerary.days[-1].lodging_cost = 0.0
-        facts.days = len(itinerary.days)
-        return {"itinerary": itinerary.model_dump(), "cut": "day"}
-
-    if any(word in value for word in ("砍掉最贵", "最贵的一项", "砍最贵", "去掉最贵")):
-        best: Optional[tuple] = None
-        for day in itinerary.days:
-            for item in day.items:
-                if best is None or float(item.cost or 0) > float(best[1].cost or 0):
-                    best = (day, item)
-        if best is None:
-            return None
-        day, item = best
-        day.items.remove(item)
-        if not day.items:
-            itinerary.days.remove(day)
-        facts.days = len(itinerary.days)
-        return {"itinerary": itinerary.model_dump(), "cut": "item"}
-    return None
 
 
 def after_verify_clarify(state: TripGearState) -> str:
@@ -1955,29 +1895,48 @@ async def budget_split(state: TripGearState, runtime: Runtime[TurnContext]) -> D
                 "source": "用户原话（装备预算）",
             }
         else:
-            from app.services.clarify_questions import budget_split_questions
+            from app.services.clarify_questions import (
+                budget_split_questions,
+                min_trip_pct_for_estimate,
+            )
 
             nights = max(0, int(facts.days or 0) - 1)
             estimate = intercity_estimate(facts)[0] + lodging_estimate(facts, nights)[0]
-            question = f"预算 {float(facts.budget):g} 元：想怎么分给行程和装备？"
-            await _progress(
-                state, runtime, "budget_split",
-                f"等你定比例：预算 {float(facts.budget):g} 元，行程 / 装备怎么分",
-                status="waiting",
-            )
-            answer = interrupt({
-                "type": "trip_gear_budget_split",
-                "missing": ["预算分配"],
-                "question": question,
-                "facts": facts.model_dump(),
-                "questions": budget_split_questions(float(facts.budget), estimate=estimate),
-            })
-            chosen = budget_split_util.parse(str(answer or ""), float(facts.budget)) or {
-                "gear_cap": round(float(facts.budget) * budget_split_util.GEAR_RATIOS[
-                    budget_split_util.DEFAULT_LABEL], 2),
-                "label": budget_split_util.DEFAULT_LABEL,
-                "source": budget_split_util.DEFAULT_SOURCE,
-            }
+            min_pct = min_trip_pct_for_estimate(float(facts.budget), estimate)
+            if min_pct >= 100:
+                chosen = {
+                    "gear_cap": 0.0,
+                    "label": "行程 100% / 装备 0%（交通与住宿估算已占满预算）",
+                    "source": "规则推导",
+                }
+            else:
+                question = f"预算 {float(facts.budget):g} 元：想怎么分给行程和装备？"
+                await _progress(
+                    state, runtime, "budget_split",
+                    f"等你定比例：预算 {float(facts.budget):g} 元，行程 / 装备怎么分",
+                    status="waiting",
+                )
+                answer = interrupt({
+                    "type": "trip_gear_budget_split",
+                    "missing": ["预算分配"],
+                    "question": question,
+                    "facts": facts.model_dump(),
+                    "questions": budget_split_questions(float(facts.budget), estimate=estimate),
+                })
+                chosen = budget_split_util.parse(str(answer or ""), float(facts.budget)) or {
+                    "gear_cap": round(float(facts.budget) * budget_split_util.GEAR_RATIOS[
+                        budget_split_util.DEFAULT_LABEL], 2),
+                    "label": budget_split_util.DEFAULT_LABEL,
+                    "source": budget_split_util.DEFAULT_SOURCE,
+                }
+                if min_pct > 0:
+                    min_trip_cap = round(float(facts.budget) * (min_pct / 100.0), 2)
+                    cur_trip_cap, _ = budget_split_util.caps(float(facts.budget), chosen["gear_cap"])
+                    if cur_trip_cap + 1e-6 < min_trip_cap:
+                        clamped_gear = round(max(0.0, float(facts.budget) - min_trip_cap), 2)
+                        chosen["gear_cap"] = clamped_gear
+                        chosen["trip_pct"] = min_pct
+                        chosen["label"] = f"行程 {min_pct}% / 装备 {100 - min_pct}%（按估算下限兜底）"
 
     trip_cap, gear_cap = budget_split_util.caps(float(facts.budget), chosen["gear_cap"])
     trip_pct = chosen.get("trip_pct")

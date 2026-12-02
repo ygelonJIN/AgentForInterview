@@ -29,7 +29,7 @@ def _payload(verdict: dict) -> dict:
     }
 
 
-def test_面板展示违反代价与权重来源():
+def test_面板不展示违反代价():
     verdict = judge(
         [Constraint(text="预算：3000 元", key="budget", source="用户原话")],
         [Issue(constraint="预算：3000 元", actual=3200, limit=3000, code="budget")],
@@ -38,13 +38,8 @@ def test_面板展示违反代价与权重来源():
 
     html = plan_panels_html(_payload(verdict))
 
-    assert "违反代价" in html
-    assert "代价 = 权重 × 幅度" in html
-    assert "权重 1.00" in html
-    assert "不决定可不可行" in html
-    # 过程要看得见：权重怎么来的、幅度怎么算的
-    assert "硬约束 × 用户原话" in html
-    assert "超支 200 元 ÷ 预算 3000" in html
+    assert "违反代价" not in html
+    assert "代价 = 权重 × 幅度" not in html
 
 
 def test_面板展示修复动作代价与阈值():
@@ -61,7 +56,7 @@ def test_面板展示修复动作代价与阈值():
     assert "省 ¥200" in html
 
 
-def test_正文也有代价与取舍():
+def test_正文展示修复动作但不展示违反代价():
     text = render(
         facts=TripFacts(destination="杭州", days=1, budget=3000),
         constraints=[Constraint(text="预算：3000 元", key="budget")],
@@ -77,9 +72,9 @@ def test_正文也有代价与取舍():
     )
 
     assert "## 代价与取舍" in text
-    assert "违反 预算：3000 元" in text
-    assert "权重 1.00 × 幅度" in text
-    assert "算式：" in text
+    assert "违反代价" not in text
+    assert "违反 预算：3000 元" not in text
+    assert "省 ¥200" in text
 
 
 def test_权重按来源分档且用户原话最硬():

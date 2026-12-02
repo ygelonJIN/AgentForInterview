@@ -1,47 +1,32 @@
-"""预算内缩减：系统只提议"减内容"，不提议"放宽预算"。"""
+"""预算收口与禁止事后硬砍回归测试。"""
+from __future__ import annotations
 
-from app.graphs.subgraphs.trip_gear import _apply_budget_cut
-from app.trip_gear.models import DayPlan, Itinerary, ItineraryItem, TripFacts
+from app.graphs.subgraphs.trip_gear import _enforce_trip_budget_cap
+from app.trip_gear.models import DayPlan, Issue, Itinerary, ItineraryItem, TripFacts
+from app.trip_gear.verdict import judge
 
 
-def _state(costs=(800.0, 600.0)):
+def test_地面单条收费活动超预算时降为免费而不留超支():
     itinerary = Itinerary(
         destination="杭州",
         days=[
-            DayPlan(day=index + 1, lodging="hotel", items=[
-                ItineraryItem(time="10:00", activity=f"活动{index + 1}", duration_min=120, cost=cost)
-            ], lodging_cost=400)
-            for index, cost in enumerate(costs)
+            DayPlan(
+                day=1,
+                lodging_cost=300.0,
+                items=[ItineraryItem(time="10:00", activity="收费景区", duration_min=120, cost=250.0)],
+            ),
         ],
     )
-    return {"itinerary": itinerary.model_dump()}
+    facts = TripFacts(destination="杭州", days=1, budget=400.0, trip_cap=400.0)
+    capped = _enforce_trip_budget_cap(itinerary, facts)
+    assert capped.days[0].items[0].cost == 0.0
 
 
-def test_少玩一天真的删掉一天():
-    facts = TripFacts(destination="杭州", days=2, budget=1500)
-    result = _apply_budget_cut("少玩一天", _state(), facts)
-    assert result is not None
-    assert result["cut"] == "day"
-    assert len(result["itinerary"]["days"]) == 1
-    assert facts.days == 1
-    assert result["itinerary"]["days"][-1]["lodging_cost"] == 0.0
-
-
-def test_砍掉最贵的一项():
-    facts = TripFacts(destination="杭州", days=2, budget=1500)
-    result = _apply_budget_cut("砍掉最贵的一项", _state(), facts)
-    assert result is not None
-    assert result["cut"] == "item"
-    remaining = [item["cost"] for day in result["itinerary"]["days"] for item in day["items"]]
-    assert 800.0 not in remaining
-    assert 600.0 in remaining
-
-
-def test_只剩一天时不能再减():
-    facts = TripFacts(destination="杭州", days=1, budget=1500)
-    assert _apply_budget_cut("少玩一天", _state(costs=(800.0,)), facts) is None
-
-
-def test_没说要减就不动():
-    facts = TripFacts(destination="杭州", days=2, budget=1500)
-    assert _apply_budget_cut("预算 2000 元", _state(), facts) is None
+def test_刚性底盘超预算直接判不可行且不出现硬砍选项():
+    verdict = judge(
+        [],
+        [Issue(constraint="预算：1500 元", actual=3000, limit=1500, code="budget")],
+        repair_options=[],
+    )
+    assert verdict.state == "infeasible"
+    assert not verdict.ask
