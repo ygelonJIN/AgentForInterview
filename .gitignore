@@ -17,6 +17,7 @@ smartlife-agent/.env.*
 # 体积会随目录扩大（当前 2 MB），不进版本库。
 smartlife-agent/data/products.db
 smartlife-agent/data/checkpoints.db
+smartlife-agent/data/checkpoints.db-*
 smartlife-agent/data/conversations.db
 smartlife-agent/data/import_history.db
 smartlife-agent/data/imports/
@@ -36,3 +37,8 @@ smartlife-agent/.langgraph_api/
 smartlife-agent/data/accounts.db
 smartlife-agent/data/accounts.db-*
 smartlife-agent/data/auth_secret.key
+
+# ForYourTrip 前端依赖、构建产物与上传目录
+smartlife-agent/frontend/node_modules/
+smartlife-agent/frontend/dist/
+smartlife-agent/data/uploads/

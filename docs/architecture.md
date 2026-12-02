@@ -1,6 +1,6 @@
 # 架构与实现
 
-> **活文档约定**：本文档与 [关键决策总表.md](关键决策总表.md) 一样持续维护，永远反映**当前已落地的最新代码现状**（当前同步至 v2.0 开放域选品、全量小模型语义分诊、6000 件全品类双索引与透明漏斗卡片，2026-12-02）。每次 `feat` 或架构/模块改动落地前必须同步更新本文件。
+> **活文档约定**：本文档与 [关键决策总表.md](关键决策总表.md) 一样持续维护，永远反映**当前已落地的最新代码现状**（当前同步至 ForYourTrip React+Vite 前端重构、FastAPI SSE 工作台接口与全链路留痕面板，2026-12-02）。每次 `feat` 或架构/模块改动落地前必须同步更新本文件。
 
 改代码前看这一份。目录约定、分层、顶层图、路由机制、统一选品引擎、行程子系统、过程展示、评测口径都在这里；
 可公开的操作经验在 `经验文档/`，历史文档在 `归档/`。
@@ -8,13 +8,16 @@
 ## 全景
 
 ```text
-                    ┌──────────────────────┐
-                    │   Streamlit Web UI    │
-                    └──────────┬───────────┘
-                               │
-                    ┌──────────▼───────────┐
-                    │  prepare（建 thread）  │
-                    └──────────┬───────────┘
+                    ┌──────────────────────────────┐
+                    │  ForYourTrip Web UI (React)   │  frontend/ (Vite + TS + Design Token)
+                    └──────────────┬───────────────┘
+                                   │ HTTP + SSE (/v1/chat/stream, /v1/catalog/*, /v1/memories/*, /v1/admin/*)
+                    ┌──────────────▼───────────────┐
+                    │  FastAPI Server (:8000)      │  auth_service + app/api/me.py + app/api/workspace.py
+                    └──────────────┬───────────────┘
+                    ┌──────────────▼───────────────┐
+                    │  prepare（建 thread）         │
+                    └──────────────┬───────────────┘
                     ┌──────────▼───────────┐
                     │ classify（全量小模型） │  1次小模型分诊 → 低置信主模型仲裁 → 关键词灾备
                     │ intent/commerce_trigger
@@ -1065,7 +1068,9 @@ Agent 的编排与工具都写在仓库里，因为它们依赖 `TurnContext` / 
 | `ui/agents_page.py` | Agent 配置页：工具面、启停开关 |
 | `auth_service/` | 通用身份服务：账号、JWT、refresh 轮换、审计（可复用） |
 | `app/api/me.py` | 项目适配：当前账号的资料/订单，越权返回 404 |
-| `app/auth/guard.py` | 登录页、门禁、token 续期、退出登录 |
+| `app/api/workspace.py` | ForYourTrip 工作台 API：SSE 流式对话与中断恢复、会话归档、商品目录、记忆中心、Admin 路由与索引管理 |
+| `frontend/` | ForYourTrip 独立前端工程（React + Vite + TypeScript + 全局 Design Token：`src/styles/tokens.css`、`ChatPage`、`PlanSheet`、`TracePanel`、`CatalogPage`、`MemoryPage`、`AgentsPage`、`DataPage`、`AuthPage`） |
+| `app/auth/guard.py` | 历史 Streamlit 登录门禁模块（已由 `frontend/src/pages/AuthPage.tsx` 与 `api/client.ts` 接管） |
 | `ui/blocks.py` | 回答块构造（只读真实数据，不造字段） |
 | `retrieval/search_index.py` | 商品 2-gram 检索索引（FTS5） |
 | `selection/models.py` | 统一选品引擎 Schema（`ItemNeed` / `QueryPlan` / `CandidateItem` / `ItemDecision` / `SelectionResult`） |

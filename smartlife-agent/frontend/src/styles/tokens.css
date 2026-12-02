@@ -1,0 +1,141 @@
+/* =====================================================================
+   ForYourTrip Global Design Tokens
+   原则：全局规范优先，页面零定制；缺什么补全局，不就地解决。
+   95% 纯净中性纸墨 + 1px 细线 + 深墨主操作 + 极克制语义点。
+   ===================================================================== */
+:root {
+  /* 画布与表面层级 */
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #fafafa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f5f5f6;
+  --bg-hover: #efefef;
+  --bg-active: #ebebed;
+  --bg-code: #f8f8f9;
+
+  /* 文字层级 */
+  --text-primary: #111113;
+  --text-secondary: #52525b;
+  --text-muted: #8e8e98;
+  --text-inverse: #ffffff;
+
+  /* 极细边框 */
+  --border-hairline: #ececef;
+  --border-default: #e0e0e5;
+  --border-strong: #c9c9d1;
+
+  /* 克制主操作色（白 / 黑 / 灰 + 极少量克制蓝） */
+  --accent-ink: #111113;
+  --accent-ink-hover: #27272a;
+  --accent-blue: #2563eb;
+  --accent-focus-ring: rgba(17, 17, 19, 0.08);
+
+  /* 无绿色语义体系：通过状态用克制蓝点 + 黑字 + 极浅冷灰底 */
+  --ok-dot: #2563eb;
+  --ok-text: #111113;
+  --ok-bg: #f5f7fb;
+  --ok-border: #dbe3f0;
+
+  --warn-dot: #52525b;
+  --warn-text: #27272a;
+  --warn-bg: #f4f4f5;
+  --warn-border: #d4d4d8;
+
+  --danger-dot: #dc2626;
+  --danger-text: #b91c1c;
+  --danger-bg: #fdf6f6;
+  --danger-border: #f0d6d6;
+
+  /* 字体与字号阶梯 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Inter", "Hiragino Sans GB", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 26px;
+
+  /* 间距令牌 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* 圆角阶梯 */
+  --r-xs: 5px;
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 18px;
+  --r-pill: 999px;
+
+  /* 控件高度（同级严格等高） */
+  --h-sm: 28px;
+  --h-md: 34px;
+  --h-lg: 40px;
+
+  /* 容器护栏 */
+  --sidebar-w: 236px;
+  --topbar-h: 50px;
+  --chat-max-w: 820px;
+  --page-max-w: 1120px;
+
+  /* 极轻阴影 */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.04);
+  --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.06);
+  --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.14);
+
+  /* 动效节奏 */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-fast: 140ms;
+  --t-base: 210ms;
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #0d0d0f;
+  --bg-sidebar: #111114;
+  --bg-surface: #141418;
+  --bg-subtle: #1b1b20;
+  --bg-hover: #232329;
+  --bg-active: #27272e;
+  --bg-code: #16161b;
+
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --text-inverse: #09090b;
+
+  --border-hairline: #212127;
+  --border-default: #2b2b33;
+  --border-strong: #3c3c47;
+
+  --accent-ink: #f4f4f5;
+  --accent-ink-hover: #e4e4e7;
+  --accent-blue: #60a5fa;
+  --accent-focus-ring: rgba(255, 255, 255, 0.1);
+
+  --ok-dot: #60a5fa;
+  --ok-text: #f4f4f5;
+  --ok-bg: rgba(96, 165, 250, 0.1);
+  --ok-border: rgba(96, 165, 250, 0.28);
+
+  --warn-dot: #a1a1aa;
+  --warn-text: #e4e4e7;
+  --warn-bg: #1c1c21;
+  --warn-border: #32323c;
+
+  --danger-dot: #ef4444;
+  --danger-text: #f87171;
+  --danger-bg: rgba(239, 68, 68, 0.08);
+  --danger-border: rgba(248, 113, 113, 0.22);
+
+  --shadow-drawer: -12px 0 40px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.6);
+}
