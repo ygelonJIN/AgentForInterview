@@ -46,7 +46,7 @@ from app.streaming import (
     reconcile_tool_events,
 )
 from app.process_timeline import build_process_timeline, infer_active_step
-from app.ui.content import filter_travel_resources, load_orders, load_product, load_product_reviews, load_product_summary, load_product_taxonomy, load_products, load_travel_resources, load_user
+from app.ui.content import load_orders, load_product, load_product_reviews, load_product_summary, load_product_taxonomy, load_products, load_user
 from app.ui.theme import (
     NAV_ITEMS,
     alert_html,
@@ -2562,104 +2562,34 @@ def render_product_reviews_view():
         )
 
 
-def render_travel_detail(resource):
-    render_section_header(resource["title"], f"{resource['type']} · 来源 {resource['source']}")
-    st.markdown(f"```text\n{resource['content']}\n```")
-    if st.button("← 返回生活目录", key="back_to_travel"):
-        st.session_state.pop("selected_travel_id", None)
-        st.rerun()
-
-
-def render_travel_catalog_view(resources):
-    search_col, type_col = st.columns([1.5, 0.8])
-    with search_col:
-        search = st.text_input(
-            "搜索目的地、活动或关键词",
-            key="travel_search",
-            placeholder="杭州、露营、周末活动…",
-        )
-    with type_col:
-        types = ["全部", *dict.fromkeys(item["type"] for item in resources)]
-        resource_type = st.selectbox("内容类型", types, key="travel_type")
-
-    filtered = filter_travel_resources(
-        resources,
-        resource_type=resource_type,
-        search=search,
-    )
-    st.caption(f"共找到 {len(filtered)} 条内容")
-    if not filtered:
-        render_empty("没有符合当前条件的旅行内容。")
-        return
-
-    for start in range(0, len(filtered), 3):
-        cols = st.columns(3)
-        for col, resource in zip(cols, filtered[start:start + 3]):
-            with col:
-                render_card(
-                    resource["title"],
-                    kicker=resource["type"],
-                    description=resource["description"],
-                    meta=resource.get("tags", ())[:2],
-                    tone="amber",
-                )
-                if st.button("查看内容", key=f"travel_detail_{resource['id']}", use_container_width=True):
-                    st.session_state["selected_travel_id"] = resource["id"]
-                    st.rerun()
-
-
 def render_catalog_page():
     render_page_header(
         "生活目录",
-        "把商品、用户评价、目的地攻略和活动内容放在同一个目录里分类检索。",
+        "分类浏览商品目录与真实用户评价。",
         "Life Directory",
     )
     product_summary = load_product_summary()
-    travel_resources = load_travel_resources()
-    travel_guides = sum(1 for item in travel_resources if item["type"] == "目的地攻略")
-    travel_activities = len(travel_resources) - travel_guides
 
     metric_columns([
         ("商品", product_summary["products"], "分类、详情与价格"),
         ("用户评价", product_summary["reviews"], "评分与真实使用反馈"),
-        ("旅行内容", len(travel_resources), f"{travel_guides} 篇攻略"),
-        ("活动灵感", travel_activities, "周末、户外与本地活动"),
     ])
 
     if product_id := st.session_state.get("selected_product_id"):
         render_product_detail(product_id)
         return
 
-    if selected_id := st.session_state.get("selected_travel_id"):
-        selected = next(
-            (item for item in travel_resources if item["id"] == selected_id),
-            None,
-        )
-        if selected:
-            render_travel_detail(selected)
-            return
-
-    render_section_header("分类检索", "选择目录视图，按分类、关键词、评分或内容类型浏览")
+    render_section_header("分类检索", "选择目录视图，按分类、关键词或评分浏览")
     view = render_option_group(
-        ["商品分类", "商品评价", "目的地攻略", "活动灵感"],
+        ["商品分类", "商品评价"],
         key="catalog_view",
         default="商品分类",
-        columns=4,
+        columns=2,
     )
     if view == "商品分类":
         render_product_catalog_view()
-    elif view == "商品评价":
-        render_product_reviews_view()
-    elif view == "目的地攻略":
-        render_travel_catalog_view([
-            item for item in travel_resources
-            if item["type"] == "目的地攻略"
-        ])
     else:
-        render_travel_catalog_view([
-            item for item in travel_resources
-            if item["type"] != "目的地攻略"
-        ])
+        render_product_reviews_view()
 
 
 

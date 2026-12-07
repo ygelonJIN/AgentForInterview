@@ -181,7 +181,7 @@ def _infer_source_type(path: Path, data_dir: Path) -> Optional[str]:
     except ValueError:
         return None
     parts = relative.parts
-    for candidate in ("reviews", "guides", "activities"):
+    for candidate in ("reviews", "faq"):
         if candidate in parts:
             return candidate
     return None
@@ -200,8 +200,7 @@ def command_watch(args: argparse.Namespace) -> int:
     if not raw_paths:
         raw_paths = [
             str(data_dir / "reviews"),
-            str(data_dir / "guides"),
-            str(data_dir / "activities"),
+            str(data_dir / "faq"),
             str(data_dir / "imports"),
         ]
     paths = [Path(path).resolve() for path in raw_paths]
@@ -228,7 +227,7 @@ def command_watch(args: argparse.Namespace) -> int:
             if not source_type:
                 print(json.dumps({
                     "skipped": str(path),
-                    "reason": "无法从路径推断 reviews/guides/activities",
+                    "reason": "无法从路径推断 reviews/faq",
                 }, ensure_ascii=False), flush=True)
                 continue
             try:
@@ -280,7 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     rag.add_argument(
         "--source-type",
         required=True,
-        choices=["reviews", "guides", "activities"],
+        choices=["reviews", "faq"],
     )
     rag.add_argument(
         "--mode",

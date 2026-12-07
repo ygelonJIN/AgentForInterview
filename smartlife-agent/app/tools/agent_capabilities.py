@@ -51,7 +51,6 @@ AGENT_TOOL_POLICIES: dict[str, AgentToolPolicy] = {
         display_name="旅游出行 Agent",
         description="目的地、活动、行程、天气和路线工具",
         tool_names=frozenset({
-            "search_destinations",
             "get_local_activities",
             "get_weather",
             "get_weather_forecast",

@@ -218,11 +218,11 @@ class RAGRetriever:
         documents = []
         source_directories = [
             (source_type, os.path.join(self.data_dir, source_type))
-            for source_type in ("reviews", "guides", "activities")
+            for source_type in ("reviews", "faq")
         ]
         source_directories.extend(
             (source_type, os.path.join(self.data_dir, "imports", source_type))
-            for source_type in ("reviews", "guides", "activities")
+            for source_type in ("reviews", "faq")
         )
         for source_type, dir_path in source_directories:
             if not os.path.exists(dir_path):

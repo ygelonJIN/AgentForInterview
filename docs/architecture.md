@@ -1,6 +1,6 @@
 # 架构与实现
 
-> **活文档约定**：本文档与 [关键决策总表.md](关键决策总表.md) 一样持续维护，永远反映**当前已落地的最新代码现状**（当前同步至 ForYourTrip React+Vite 前端重构、FastAPI SSE 工作台接口与全链路留痕面板，2026-12-02）。每次 `feat` 或架构/模块改动落地前必须同步更新本文件。
+> **活文档约定**：本文档与 [关键决策总表.md](关键决策总表.md) 一样持续维护，永远反映**当前已落地的最新代码现状**（当前同步至 0-Key 空间时间旅行引擎 `app/travel_planner/`、Travel×Commerce 双 Agent 统一代价协商与 React 0-Key Leaflet 每日路线图，2026-12-07）。每次 `feat` 或架构/模块改动落地前必须同步更新本文件。
 
 改代码前看这一份。目录约定、分层、顶层图、路由机制、统一选品引擎、行程子系统、过程展示、评测口径都在这里；
 可公开的操作经验在 `经验文档/`，历史文档在 `归档/`。
@@ -438,6 +438,17 @@ derive → budget_split → plan → gear → owned → shop → verify ─┬�
 - **`all_in` 口径装备收口**：`shop` 在总预算含装备（`all_in`）时，可用装备额度取 `min(gear_cap, budget - itinerary.total_cost)`，防止行程与装备各自按原上限花钱叠加爆表；
 - **纯旅行精简提示词与超时预算**：`with_gear=False`（`travel` 路径）不往规划提示词塞商品目录摘要和装备建议要求，减轻 token 与耗时；主模型与 `plan` 节点同时放宽超时预算，避免慢思考模型尚未返回就被误降级到兜底行程；
 - **SQL 白名单补全**：`retrieval/sql_safety.py` 放行 `products.specs` 与 `products.lead_time_days`，避免 NL2SQL 查询规格或到货天数被权限拦截。
+
+### 全新旅行核心引擎与双 Agent 协同（`app/travel_planner/`）
+
+为解决“纯旅行偏弱、本地写死攻略/活动/30 城死表无法泛化、开局强制预算滑块反人性”问题，已彻底删除 `data/guides/`、`data/activities/`、`app/activity_notes.py` 与 `search_destinations` 静态表，并在 `app/travel_planner/` 落地 6 个模块化组件：
+
+- **`locator.py`（0-Key 全球定位与通勤）**：并发调 Photon(OSM) 拿真实经纬度（带城市偏置与国家码校验，仅滤跨国/离谱飘移，不误杀远郊景区），通勤优先 0-Key OSRM 路网耗时、超时自动回退 Haversine 估算。
+- **`scheduler.py`（一次成型确定性排程）**：1 次 LLM 输出带 `time_slot`/`indoor`/`duration_min` 的地点卡（不回喂经纬度）→ 去重划分 → 按**真实时间容量**装箱分天（整日大景区独占一天，Citywalk 自动聚多点）→ 降水概率自动对齐室内高占比天 → 带早/午/晚时段锁的**最小总通勤耗时**排序 → 顺次铺出严格零重叠时间轴。
+- **`explorer.py`（探索模式）**：未指定目的地但带探索意愿或偏好/预算时，跳过死板城市填空卡，由 LLM 结合全球常识推荐 3 个候选城市（支持 `excluded_cities` 换一批）并并发补齐 0-Key 实时天气。
+- **`editor.py`（局部 Diff 修订）**：已有行程时识别“第 N 天改轻松 / 删掉某项 / 替换地点 / 两天对调”，只重排目标天，锁定其余天与已选商品，并落 `local_edit` 留痕卡片。
+- **`commerce_bridge.py` & `concessions.py` & `arbiter.py`（消费档次锚定 + 双 Agent 协商）**：默认取消开局强制 `budget_split` 滑块（用户原话明说 `gear_budget` 仍遵守）；按住宿预算与人均日预算自动锚定商品消费档次与口碑底线（`economy`/`comfort`/`premium`）；常规无冲突 0 轮一次过，真超预算时由 `arbiter` 合并 Travel（免费替代/酒店降档/机票改高铁/露营改民宿）与 Commerce（省略/同规格降档/到店自提）让步池按统一代价 `cost(λ)` 交替裁决（0 次额外 LLM），推翻原话条件走 `interrupt()` 确认并联动同步装备清单，落 `agent_negotiation` 留痕卡片。
+- **前端 0-Key 开源地图**：`frontend/src/components/chat/RouteMap.tsx` 与 `PlanSheet.tsx` 直接渲染 Leaflet + OSM 每日路线图（离线降级提示）、`[室内]/[室外]` 标签与站间真实通勤耗时。
 
 ## 统一选品引擎与混合检索架构（`app/selection/`）
 

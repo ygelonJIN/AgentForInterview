@@ -5,7 +5,6 @@ import re
 import sqlite3
 from pathlib import Path
 
-from app.activity_notes import parse_activity_notes
 from typing import Any, Dict, Iterable, List, Optional
 
 
@@ -167,67 +166,3 @@ def load_user(user_id: str, db_path: Path = DEFAULT_DB_PATH) -> Optional[Dict[st
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     return dict(row) if row else None
 
-
-def _slug_title(path: Path) -> str:
-    return path.stem.replace("_", " ").title()
-
-
-def _summary(body: str, limit: int = 92) -> str:
-    text = re.sub(r"【[^】]+】", "", body)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[:limit] + ("…" if len(text) > limit else "")
-
-
-def load_travel_resources(root: Path = DATA_ROOT) -> List[Dict[str, Any]]:
-    resources: List[Dict[str, Any]] = []
-    guides_root = root / "guides"
-    for path in sorted(guides_root.glob("*.txt")):
-        body = path.read_text(encoding="utf-8").strip()
-        first_line = body.splitlines()[0].strip() if body else _slug_title(path)
-        resources.append({
-            "id": f"guide-{path.stem}",
-            "type": "目的地攻略",
-            "title": first_line,
-            "description": _summary(body),
-            "content": body,
-            "source": path.name,
-            "tags": ("深度阅读", "实用指南"),
-        })
-
-    activities_root = root / "activities"
-    for path in sorted(activities_root.glob("*.txt")):
-        body = path.read_text(encoding="utf-8").strip()
-        for index, note in enumerate(parse_activity_notes(body)):
-            resources.append({
-                "id": f"activity-{path.stem}-{index}",
-                "type": note["category"],
-                "title": note["title"],
-                "description": _summary(note["detail"]),
-                "content": note["detail"],
-                "source": path.name,
-                "tags": (note["category"], _slug_title(path)),
-            })
-    return resources
-
-
-def filter_travel_resources(
-    resources: Iterable[Dict[str, Any]],
-    *,
-    resource_type: str = "全部",
-    search: str = "",
-) -> List[Dict[str, Any]]:
-    term = search.strip().lower()
-    output = []
-    for resource in resources:
-        if resource_type != "全部" and resource.get("type") != resource_type:
-            continue
-        haystack = " ".join([
-            str(resource.get("title", "")),
-            str(resource.get("description", "")),
-            str(resource.get("content", "")),
-            " ".join(resource.get("tags", ())),
-        ]).lower()
-        if term and term not in haystack:
-            continue
-        output.append(resource)
-    return output

@@ -295,9 +295,13 @@ def apply_action(
 
     if action.kind == "change_lodging" and itinerary is not None:
         people = facts.effective_people if facts else 1
-        for day in itinerary.days:
+        nights = max(1, len(itinerary.days) - 1) if len(itinerary.days) > 1 else len(itinerary.days)
+        for idx, day in enumerate(itinerary.days):
             day.lodging = "hotel"
-            day.lodging_cost = lodging_cost_for("hotel", people)
+            if idx < nights:
+                day.lodging_cost = lodging_cost_for("hotel", people)
+            else:
+                day.lodging_cost = 0.0
         # 三大件不必买了：标记为不需要，并从待购里移除，避免继续计价。
         for item in gear:
             if item.name in CAMPING_GEAR:
@@ -306,12 +310,52 @@ def apply_action(
                 products.pop(item.name, None)
         return
 
+    if action.kind == "downgrade_lodging" and itinerary is not None:
+        new_nightly = float((action.meta or {}).get("new_nightly") or 300.0)
+        people = facts.effective_people if facts else 1
+        rooms = max(1, (people + 1) // 2)
+        nights_count = max(0, len(itinerary.days) - 1)
+        for idx, day in enumerate(itinerary.days):
+            if idx < nights_count:
+                day.lodging_cost = round(new_nightly * rooms, 2)
+        if facts is not None:
+            facts.lodging_budget = new_nightly
+        return
+
+    if action.kind == "downgrade_transport" and itinerary is not None:
+        saving = float((action.meta or {}).get("saving") or action.saving or 0.0)
+        if itinerary.intercity_cost > 0:
+            itinerary.intercity_cost = round(max(0.0, itinerary.intercity_cost - saving), 2)
+        else:
+            # 若大交通写在首尾条目里，同步扣减对应条目估算
+            rem = saving
+            for day in itinerary.days:
+                for item in day.items:
+                    if rem <= 0:
+                        break
+                    if _is_transport_item(item) and item.cost > 0:
+                        cut = min(float(item.cost), rem)
+                        item.cost = round(float(item.cost) - cut, 2)
+                        item.activity = item.activity.replace("机票", "高铁").replace("航班", "高铁").replace("飞机", "高铁")
+                        rem -= cut
+        if facts is not None:
+            facts.transport = "rail"
+        return
+
     if action.kind == "soften_activity" and itinerary is not None:
         target_day = (action.meta or {}).get("day")
+        replace_free = bool((action.meta or {}).get("replace_free"))
         for day in itinerary.days:
             if target_day is not None and day.day != target_day:
                 continue
-            day.items = [item for item in day.items if item.activity != action.name]
+            if replace_free:
+                for item in day.items:
+                    if item.activity == action.name:
+                        item.activity = f"{day.city or itinerary.destination}免费城市漫步/公园休闲（原「{action.name}」免费替代）"
+                        item.cost = 0.0
+                        break
+            else:
+                day.items = [item for item in day.items if item.activity != action.name]
             if target_day is not None:
                 break
         return

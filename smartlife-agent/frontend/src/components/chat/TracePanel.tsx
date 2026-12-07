@@ -68,6 +68,33 @@ function renderTraceCard(ev: StreamEvent, idx: number) {
     const out = stripEmoji(String(d.output || d.tool_output || d.summary || d.message || ''))
     const ms = d.duration_ms ? `${Math.round(Number(d.duration_ms))}ms` : ''
 
+    if (tn === 'agent_negotiation' || tn === 'local_edit' || tn === 'explore_destinations') {
+      const titleMap: Record<string, string> = {
+        agent_negotiation: '双 Agent 统一代价协商（Travel × Commerce）',
+        local_edit: '局部 Diff 修订（仅改目标天，锁定其余天）',
+        explore_destinations: '探索模式 · 全球候选目的地推荐（0-Key 实时天气）',
+      }
+      const rows: any[] = Array.isArray(d.rows) ? d.rows : []
+      return (
+        <div className="trace-card" key={`tc-${idx}`}>
+          <div className="trace-card-hd">
+            <span className="trace-card-title">{titleMap[tn]}</span>
+            <span className={`trace-status ${st.cls}`}>{ms || st.label}</span>
+          </div>
+          <div className="trace-card-body">
+            {out && <div>{out}</div>}
+            {rows.length > 0 && (
+              <ul className="trace-ul">
+                {rows.map((r, i) => (
+                  <li key={i}>{stripEmoji(String(r))}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )
+    }
+
     if (tn === 'agent_route') {
       return (
         <div className="trace-card" key={`tc-${idx}`}>

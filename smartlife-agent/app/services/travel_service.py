@@ -170,49 +170,6 @@ severity 只能是 pass、minor、critical。只有 critical 才设置 is_satisf
             "模拟结果已拒绝。请明确披露天气不可用，禁止给出猜测温度或把季节典型值写成当前天气。"
         )
 
-    # 攻略文件是"主题"命名的，这里维护主题 -> 触发词，而不是全文关键词扫描。
-    _GUIDE_TOPICS = (
-        ("hangzhou", ("杭州", "西湖", "千岛湖", "灵隐")),
-        ("camping", ("露营", "营地", "帐篷", "徒步", "登山", "户外")),
-        ("couples", ("情侣", "二人世界", "夫妻", "蜜月", "纪念日")),
-        ("budget", ("省钱", "预算", "便宜", "性价比", "穷游")),
-    )
-
-    def _read_local_guides(self, query: str) -> str:
-        """按主题挑攻略文件；一个都对不上时退回前 3 篇做泛化参考。"""
-        import glob
-
-        base_dir = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-            "data", "guides"
-        )
-        if not os.path.exists(base_dir):
-            return ""
-
-        files = sorted(glob.glob(os.path.join(base_dir, "*.txt")))
-        if not files:
-            return ""
-
-        text = str(query or "")
-        selected = []
-        for path in files:
-            name = os.path.basename(path).lower()
-            for key, terms in self._GUIDE_TOPICS:
-                if key in name and any(term in text for term in terms):
-                    selected.append(path)
-                    break
-        if not selected:
-            selected = files[:3]
-
-        relevant = []
-        for path in selected:
-            try:
-                with open(path, "r", encoding="utf-8") as handle:
-                    relevant.append(f"【{os.path.basename(path)}】\n{handle.read()[:1500]}")
-            except Exception:
-                continue
-        return "\n\n".join(relevant)
-
     def _build_plan_context(
         self,
         user_input: str,
@@ -220,7 +177,6 @@ severity 只能是 pass、minor、critical。只有 critical 才设置 is_satisf
         chat_history: Optional[List[Any]] = None,
         constraints: str = "",
     ) -> str:
-        guide_context = self._read_local_guides(user_input)
         memory_context = self._get_memory_context(user_id, query=user_input)
         parts = []
         if chat_history:
@@ -232,8 +188,6 @@ severity 只能是 pass、minor、critical。只有 critical 才设置 is_satisf
             parts.append("【本轮对话历史】\n" + "\n".join(history_lines))
         if constraints:
             parts.append(f"【共享约束】\n{constraints}")
-        if guide_context:
-            parts.append(f"【参考攻略】\n{guide_context}")
         if memory_context:
             parts.append(memory_context)
         return "\n\n".join(parts)

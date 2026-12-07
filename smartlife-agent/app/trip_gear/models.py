@@ -32,6 +32,17 @@ class ItineraryItem(BaseModel):
     activity: str
     duration_min: int = 0
     cost: float = 0.0
+    # 空间、时段与通勤扩展字段（全可选，向后兼容旧数据与离线单测）
+    place: str = ""  # 纯地图地名（如 灵隐寺/湖滨银泰），与给人看的 activity 描述分离
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    located: bool = False
+    indoor: Optional[bool] = None
+    time_slot: str = "anytime"  # morning / afternoon / evening / anytime
+    category: str = "sight"  # transport / sight / meal / fixed / shopping
+    transit_min: int = 0
+    transit_km: float = 0.0
+    transit_source: str = ""  # osrm / haversine / ""
 
 
 class DayPlan(BaseModel):
@@ -54,6 +65,8 @@ class Itinerary(BaseModel):
     intercity_cost: float = 0.0
     # 住宿/城际估算口径，展示层原样贴给用户；空表示没有估算。
     estimate_notes: List[str] = Field(default_factory=list)
+    # 空间顺路排程统计（定位数、总通勤公里数、总通勤分钟数等），供留痕与前端地图使用
+    schedule_metrics: Dict[str, Any] = Field(default_factory=dict)
 
 
 class GearItem(BaseModel):

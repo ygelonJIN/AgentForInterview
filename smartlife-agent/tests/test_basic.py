@@ -39,9 +39,8 @@ def test_travel_tool_provider():
     server = TravelToolProvider()
     tools = server.get_tools()
     
-    assert len(tools) == 2
+    assert len(tools) == 1
     tool_names = [tool.name for tool in tools]
-    assert "search_destinations" in tool_names
     assert "get_local_activities" in tool_names
 
 def test_memory_tool_provider():

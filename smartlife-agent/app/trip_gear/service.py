@@ -53,9 +53,16 @@ _STEP_LABELS = {
 
 class _PlanItem(BaseModel):
     time: str = Field(default="", description="开始时间，HH:MM")
-    activity: str = Field(description="做什么")
-    duration_min: int = Field(default=90, ge=0, le=480, description="时长（分钟）")
+    place: str = Field(
+        default="",
+        description="地图最常用的简短地名（2-10字，如 灵隐寺/西溪湿地/湖滨银泰/杭州东站/首都机场）；目的地车站或机场可填，出发地站点和酒店休息留空",
+    )
+    activity: str = Field(description="做什么（给人看的详细玩法或安排说明）")
+    duration_min: int = Field(default=90, ge=0, le=600, description="时长（分钟）")
     cost: float = Field(default=0, ge=0, description="估算花费（元），免费写 0")
+    indoor: Optional[bool] = Field(default=None, description="是否室内活动（true/false）")
+    time_slot: str = Field(default="anytime", description="适宜时段：morning/afternoon/evening/anytime")
+    category: str = Field(default="sight", description="类型：transport/sight/meal/fixed/shopping/rest")
 
 
 class _PlanDay(BaseModel):
@@ -85,7 +92,7 @@ _JSON_SCHEMA_HINT = """只输出一个 JSON 对象，不要任何解释文字，
       "day": 1,
       "city": "城市名（多城市行程必填，单城市可留空）",
       "items": [
-        {"time": "09:00", "activity": "活动描述", "duration_min": 90, "cost": 0}
+        {"time": "09:00", "place": "地图常用简短地名（如 西溪湿地/杭州东站；出发地站点和休息留空）", "activity": "具体玩法或活动描述", "duration_min": 120, "cost": 0, "indoor": false, "time_slot": "morning", "category": "sight"}
       ]
     }
   ],
@@ -106,7 +113,7 @@ _TRAVEL_ONLY_JSON_SCHEMA_HINT = """只输出一个 JSON 对象，不要任何解
       "day": 1,
       "city": "城市名（多城市行程必填，单城市可留空）",
       "items": [
-        {"time": "09:00", "activity": "活动描述", "duration_min": 90, "cost": 0}
+        {"time": "09:00", "place": "地图常用简短地名（如 西溪湿地/杭州东站；出发地站点和休息留空）", "activity": "具体玩法或活动描述", "duration_min": 120, "cost": 0, "indoor": false, "time_slot": "morning", "category": "sight"}
       ]
     }
   ]
@@ -295,6 +302,7 @@ class TripGearService:
                 result = _PlanOutput.model_validate(payload)
                 itinerary, suggestions = self._from_plan_output(facts, result)
                 if itinerary is not None:
+                    itinerary = await self._apply_spatial_schedule(facts, itinerary)
                     return itinerary, ([] if not with_gear else suggestions)
                 last_error = "days 为空"
             except (ValidationError, ValueError, TypeError) as exc:
@@ -351,9 +359,13 @@ class TripGearService:
                 items=[
                     ItineraryItem(
                         time=item.time,
+                        place=(item.place or "").strip(),
                         activity=item.activity,
                         duration_min=item.duration_min,
                         cost=item.cost,
+                        indoor=item.indoor,
+                        time_slot=item.time_slot or "anytime",
+                        category=item.category or "sight",
                     )
                     for item in day.items
                     if str(item.activity or "").strip()
@@ -378,6 +390,106 @@ class TripGearService:
             if item.name and item.name.strip()
         ]
         return Itinerary(destination=facts.destination, days=days), suggestions
+
+    @staticmethod
+    async def _apply_spatial_schedule(facts: TripFacts, itinerary: Itinerary) -> Itinerary:
+        """一次成型空间时间排程：0-Key Photon 定位 → 时间容量装箱 + 天气对齐 → 最小通勤耗时排序 → OSRM 通勤。"""
+        import os
+
+        if os.environ.get("SMARTLIFE_SPATIAL_SCHEDULE", "1").strip() == "0":
+            return itinerary
+        try:
+            from app.travel_planner.locator import locate_places
+            from app.travel_planner.scheduler import PlaceCandidate, schedule_itinerary
+            from app.trip_gear.repair import _is_transport_item
+
+            default_city = facts.destination or (facts.cities[0] if facts.cities else "")
+            candidates: List[PlaceCandidate] = []
+            locate_pairs: List[tuple[str, str]] = []
+
+            for day in itinerary.days:
+                city = day.city or default_city
+                for item in day.items:
+                    is_trans = item.category == "transport" or _is_transport_item(item)
+                    act_text = str(item.activity or "")
+                    is_meal_or_rest = (
+                        item.category in {"meal", "rest"}
+                        or any(w in act_text for w in ("早餐", "午餐", "晚餐", "早饭", "午饭", "晚饭", "入住", "退房", "寄存行李", "回房休息", "酒店休息"))
+                    )
+                    if is_trans:
+                        cat = "transport"
+                    elif is_meal_or_rest:
+                        cat = "meal" if any(w in act_text for w in ("早餐", "午餐", "晚餐", "早饭", "午饭", "晚饭")) else "rest"
+                    else:
+                        cat = item.category or "sight"
+
+                    # 只有核心游览点（sight/shopping）参与跨天空间装箱；
+                    # 大交通、餐食、酒店入住/休息、已订固定活动一律锁在原天，绝不跨天乱跑！
+                    pinned = 0 if cat in {"sight", "shopping"} else day.day
+                    clean_place = str(item.place or "").strip()
+                    cand = PlaceCandidate(
+                        name=item.activity,
+                        place=clean_place,
+                        city=city,
+                        duration_min=max(30, int(item.duration_min or 90)),
+                        cost=float(item.cost or 0.0),
+                        time_slot=item.time_slot or "anytime",
+                        indoor=item.indoor,
+                        category=cat,
+                        pinned_day=pinned,
+                        preferred_day=day.day,
+                        fixed_time=item.time if pinned else "",
+                        lat=item.lat,
+                        lng=item.lng,
+                    )
+                    candidates.append(cand)
+                    # 仅对目的地侧地名查定位；排除出发地城市站点（避免跨省拉爆地图视野）
+                    origin_name = str(facts.origin or "").strip()
+                    if origin_name and origin_name != city and origin_name in clean_place:
+                        clean_place = ""
+                    query_place = clean_place or (item.activity if cat in {"sight", "shopping"} else "")
+                    if query_place and cand.point is None:
+                        locate_pairs.append((city, query_place))
+
+            if locate_pairs:
+                located = await asyncio.wait_for(locate_places(locate_pairs), timeout=15.0)
+                for cand in candidates:
+                    origin_name = str(facts.origin or "").strip()
+                    clean_p = "" if (origin_name and origin_name != cand.city and origin_name in cand.place) else cand.place
+                    query_place = clean_p or (cand.name if cand.category in {"sight", "shopping"} else "")
+                    pt = located.get((cand.city, query_place)) if query_place else None
+                    if pt is not None:
+                        cand.lat = pt.lat
+                        cand.lng = pt.lng
+
+            # 从 facts.weather_days 提取逐日降水概率供天气对齐
+            day_precip: Dict[int, float] = {}
+            day_weather_labels: Dict[int, str] = {}
+            for idx, w in enumerate(getattr(facts, "weather_days", None) or [], 1):
+                if isinstance(w, dict):
+                    if w.get("precip_prob") is not None:
+                        day_precip[idx] = float(w["precip_prob"])
+                    cond = str(w.get("condition") or "")
+                    tmin, tmax = w.get("temp_min"), w.get("temp_max")
+                    if cond and tmin is not None and tmax is not None:
+                        day_weather_labels[idx] = f"{cond} {tmin:.0f}–{tmax:.0f}°C"
+
+            scheduled = await asyncio.wait_for(
+                schedule_itinerary(
+                    candidates,
+                    facts,
+                    day_precip=day_precip,
+                    day_weather_labels=day_weather_labels,
+                    use_osrm=True,
+                ),
+                timeout=10.0,
+            )
+            scheduled.itinerary.intercity_cost = itinerary.intercity_cost
+            scheduled.itinerary.estimate_notes = list(itinerary.estimate_notes)
+            return scheduled.itinerary
+        except Exception as exc:
+            log_exception("travel_planner.spatial_schedule", exc)
+            return itinerary
 
     async def _infer_constraints(
         self,

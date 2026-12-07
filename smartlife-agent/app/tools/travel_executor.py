@@ -32,11 +32,7 @@ class TravelToolExecutor:
         self.weather_tool = weather_tool
         self.forecast_tool = forecast_tool
         self.route_tool = route_tool
-        self.activities_dir = (
-            Path(activities_dir)
-            if activities_dir
-            else Path(__file__).resolve().parents[2] / "data" / "activities"
-        )
+        self.activities_dir = Path(activities_dir) if activities_dir else None
         self._activities_tool_instance = activities_tool
 
     @staticmethod

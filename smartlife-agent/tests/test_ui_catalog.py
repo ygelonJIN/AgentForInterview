@@ -3,10 +3,8 @@ from pathlib import Path
 from streamlit.testing.v1 import AppTest
 
 from app.ui.content import (
-    filter_travel_resources,
     load_product_reviews,
     load_product_taxonomy,
-    load_travel_resources,
 )
 
 
@@ -18,17 +16,6 @@ def test_catalog_data_supports_product_and_review_views():
     reviews = load_product_reviews(min_rating=4, limit=20)
     assert reviews
     assert {"product_name", "content", "rating"} <= set(reviews[0])
-
-
-def test_travel_catalog_exposes_guides_and_activities():
-    resources = load_travel_resources()
-    types = {item["type"] for item in resources}
-    assert "目的地攻略" in types
-    assert len(types) >= 4
-
-    filtered = filter_travel_resources(resources, resource_type="目的地攻略")
-    assert filtered
-    assert all(item["type"] == "目的地攻略" for item in filtered)
 
 
 def test_all_primary_pages_load_without_exceptions():

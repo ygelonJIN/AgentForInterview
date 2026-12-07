@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { StreamEvent } from '../../api/client'
+import { RouteMap } from './RouteMap'
 import { TracePanel } from './TracePanel'
 
 interface Props {
@@ -274,6 +275,8 @@ export function PlanSheet({ plan, markdown, events = [] }: Props) {
             </div>
           )}
 
+          <RouteMap days={days} dayFilter={dayFilter} metrics={itinerary.schedule_metrics} />
+
           {intercityCost > 0 && (
             <div
               style={{
@@ -315,17 +318,42 @@ export function PlanSheet({ plan, markdown, events = [] }: Props) {
                     </span>
                   </div>
                   {items.map((it, i) => (
-                    <div className="sched-line" key={i}>
-                      <span className="sched-t">{it.time || it.start || '全天'}</span>
-                      <span>
-                        {it.activity || it.title || it.name}
-                        {it.duration_min ? (
-                          <span style={{ color: 'var(--text-muted)', marginLeft: 8, fontSize: 'var(--text-xs)' }}>
-                            约 {it.duration_min} 分钟
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="sched-p">¥{Math.round(Number(it.cost || 0))}</span>
+                    <div key={i}>
+                      {Number(it.transit_min || 0) > 0 && (
+                        <div
+                          style={{
+                            padding: '2px 0 2px 68px',
+                            fontSize: 'var(--text-2xs)',
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          ↓ 通勤约 {it.transit_min} 分钟
+                          {Number(it.transit_km || 0) > 0 ? ` · ${it.transit_km} km` : ''}
+                          {it.transit_source ? `（${it.transit_source === 'osrm' ? 'OSRM路网' : '距离估算'}）` : ''}
+                        </div>
+                      )}
+                      <div className="sched-line">
+                        <span className="sched-t">{it.time || it.start || '全天'}</span>
+                        <span>
+                          {it.activity || it.title || it.name}
+                          {it.indoor === true && (
+                            <span className="mono" style={{ marginLeft: 6, fontSize: 11, color: 'var(--text-muted)' }}>
+                              [室内]
+                            </span>
+                          )}
+                          {it.indoor === false && (
+                            <span className="mono" style={{ marginLeft: 6, fontSize: 11, color: 'var(--text-muted)' }}>
+                              [室外]
+                            </span>
+                          )}
+                          {it.duration_min ? (
+                            <span style={{ color: 'var(--text-muted)', marginLeft: 8, fontSize: 'var(--text-xs)' }}>
+                              约 {it.duration_min} 分钟
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="sched-p">¥{Math.round(Number(it.cost || 0))}</span>
+                      </div>
                     </div>
                   ))}
                   {Number(d.lodging_cost || 0) > 0 && (

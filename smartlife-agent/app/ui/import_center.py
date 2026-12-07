@@ -221,7 +221,7 @@ def render_rag_import() -> None:
         accept_multiple_files=True,
         key="import_rag_files",
     )
-    source_type = st.selectbox("来源分类", ["reviews", "guides", "activities"], key="import_rag_source_type")
+    source_type = st.selectbox("来源分类", ["reviews", "faq"], key="import_rag_source_type")
     mode = st.radio("导入模式", ["sync", "add"], horizontal=True, key="import_rag_mode")
     metadata_text = st.text_area(
         "附加元数据（每行或逗号分隔 key=value）",

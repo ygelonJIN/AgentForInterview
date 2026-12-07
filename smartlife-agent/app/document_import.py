@@ -141,7 +141,7 @@ def _load_excel(path: Path, shared: Mapping[str, Any]) -> List[Any]:
 
 def load_document_records(
     file_path: str | Path,
-    source_type: str = "guides",
+    source_type: str = "faq",
     extra_metadata: Optional[Mapping[str, Any]] = None,
 ) -> List[Any]:
     """加载单个文件为 Document 列表，所有格式共享来源元数据。"""

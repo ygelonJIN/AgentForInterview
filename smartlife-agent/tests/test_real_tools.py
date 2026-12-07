@@ -91,17 +91,11 @@ def test_travel_tools_consume_activities_provider(monkeypatch):
     server = TravelToolProvider()
     tools = {tool.name: tool for tool in server.get_tools()}
 
-    destinations = tools["search_destinations"].invoke({
-        "preference": "文化 美食",
-        "budget": 3000,
-        "days": 3,
-    })
     activities = tools["get_local_activities"].invoke({
         "city": "杭州",
         "date": "2026-10-10",
     })
-    assert any(item["city"] == "杭州" for item in destinations)
-    assert destinations[0]["source"] == "local_destination_catalog"
+    assert "search_destinations" not in tools
     assert activities[0]["source"] == "fake-activities"
     assert activities[0]["available"] is True
     assert [item["title"] for item in activities[0]["activities"]] == ["西湖", "中国茶叶博物馆"]
@@ -125,8 +119,8 @@ def test_activities_never_fall_back_to_another_city(monkeypatch):
     assert any("provider 不可用" in warning for warning in row["warnings"])
 
 
-def test_local_activities_file_is_city_scoped(monkeypatch):
-    """只有真存在 <city>_activities.txt 时才读本地文件。"""
+def test_local_activities_has_no_static_file_fallback(monkeypatch):
+    """回归：已移除本地写死活动文件，provider 不可用时任何城市都应如实返回不可用。"""
     from app.tools.travel_tools import TravelToolProvider
 
     _patch_geo(monkeypatch)
@@ -138,8 +132,8 @@ def test_local_activities_file_is_city_scoped(monkeypatch):
     hangzhou = tool.invoke({"city": "杭州", "date": "2026-11-20"})[0]
     other = tool.invoke({"city": "开普敦", "date": "2026-11-20"})[0]
 
-    assert hangzhou["source"] == "local_activities_file"
-    assert hangzhou["available"] is True
+    assert hangzhou["available"] is False
+    assert hangzhou["activities"] == []
     assert other["available"] is False
 
 
@@ -167,7 +161,8 @@ def test_current_registry_excludes_hotel_tool():
     all_names = [tool.name for tool in get_all_tools(actor_id="user_001")]
 
     assert {"search_products", "get_product_reviews", "get_order_status"} <= set(safe_names)
-    assert {"search_destinations", "get_local_activities"} <= set(safe_names)
+    assert {"get_local_activities"} <= set(safe_names)
+    assert "search_destinations" not in safe_names
     assert "search_hotels" not in safe_names
     assert "search_hotels" not in all_names
     assert "save_preference" not in safe_names

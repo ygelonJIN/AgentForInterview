@@ -164,6 +164,9 @@ class TripGearState(TypedDict, total=False):
     # split / travel / gear_only：滑条两端会直接退化成一个纯形态
     split_mode: str
 
+    # 探索模式记录（候选目的地与已排除城市，支持“换一批”）
+    explore_options: List[Dict[str, Any]]
+    excluded_cities: List[str]
     # 输出
     response: str
     status: str
@@ -574,6 +577,36 @@ async def _progress(
 
 
 async def derive(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str, Any]:
+    # 1) 局部 Diff 修订快通道：会话里已有行程且用户发出了局部修改指令时，只改目标天、锁定其余天与已选商品
+    if state.get("itinerary") and state.get("facts"):
+        from app.travel_planner.editor import apply_local_edit, parse_edit_instruction
+
+        edit_inst = parse_edit_instruction(state["user_message"])
+        if edit_inst.kind != "none":
+            prior_itin = Itinerary.model_validate(state["itinerary"])
+            edited_itin, diff = apply_local_edit(prior_itin, edit_inst)
+            if diff.applied:
+                await _emit_trace_card(
+                    runtime,
+                    "local_edit",
+                    {
+                        "output": diff.summary,
+                        "modified_days": diff.modified_days,
+                        "locked_days": diff.locked_days,
+                        "rows": [
+                            f"修订天数：第 {', '.join(map(str, diff.modified_days))} 天",
+                            f"锁定天数：第 {', '.join(map(str, diff.locked_days))} 天（保持不变）" if diff.locked_days else "全部天数已更新",
+                            f"费用变化：¥{diff.cost_before:,.0f} → ¥{diff.cost_after:,.0f}",
+                        ],
+                    },
+                    step="derive",
+                )
+                await _notify(state, runtime, "derive", diff.summary)
+                return {
+                    "itinerary": edited_itin.model_dump(),
+                    "status": "edited",
+                }
+
     await _progress(state, runtime, "derive", "正在从这句话里抽目的地、天数、人数、日期、预算")
     facts, constraints = derive_constraints(state["user_message"])
     history_text = str(state.get("history_text") or "")
@@ -678,6 +711,44 @@ async def derive(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[st
                 "告诉我具体去哪些城市（比如「广州、深圳、珠海」），我按这几个城市排。"
             ),
         }
+
+    # 2) 探索模式：未指定目的地且带有探索/推荐意图或偏好约束时，不弹死板填空卡，直接给 3 个带实时天气的候选城市
+    from app.travel_planner.explorer import explore_destinations, is_explore_request
+
+    if is_explore_request(state["user_message"], facts):
+        service = _service(runtime)
+        llm = getattr(service, "llm", None) if service is not None else None
+        if llm is not None:
+            await _progress(state, runtime, "derive", "未指定目的地：正在结合实时天气与预算为你筛选 3 个候选城市")
+            exp_res = await explore_destinations(
+                state["user_message"],
+                facts,
+                llm=llm,
+                excluded_cities=state.get("excluded_cities") or [],
+            )
+            if exp_res.options:
+                await _emit_trace_card(
+                    runtime,
+                    "explore_destinations",
+                    {
+                        "output": f"探索模式推荐 {len(exp_res.options)} 个候选城市（0-Key 实时天气已核验）",
+                        "options": [opt.model_dump() for opt in exp_res.options],
+                        "rows": [
+                            f"{opt.city}（{opt.highlight}）· {opt.weather_summary or '天气参考'} · 预估 ¥{opt.estimated_total:,.0f}"
+                            for opt in exp_res.options
+                        ],
+                    },
+                    step="derive",
+                )
+                await _notify(state, runtime, "derive", f"已推荐 {len(exp_res.options)} 个候选目的地")
+                return {
+                    "facts": facts.model_dump(),
+                    "constraints": [item.model_dump() for item in constraints],
+                    "explore_options": [opt.model_dump() for opt in exp_res.options],
+                    "excluded_cities": exp_res.excluded_cities,
+                    "status": "explored",
+                    "response": exp_res.summary,
+                }
 
     missing = _blocking_gaps_for(facts, state)
     if missing:
@@ -1074,6 +1145,10 @@ async def _shop_with_unified_selection(
 
     try:
         from app.selection.engine import get_selection_engine
+        from app.travel_planner.commerce_bridge import infer_spending_tier
+
+        preferred_brands = (state.get("preferences") or {}).get("brands") or []
+        tier = infer_spending_tier(facts, preferred_brands=preferred_brands)
 
         owned_names = [
             str(o.get("name") or "")
@@ -1091,6 +1166,7 @@ async def _shop_with_unified_selection(
             query_parts.append(f"交通方式：{facts.transport}")
         if facts.lodging:
             query_parts.append(f"住宿方式：{facts.lodging}")
+        query_parts.append(f"消费档次锚定：{tier.label}（{tier.guidance}；最低口碑评分 ≥{tier.min_rating}）")
         query_parts.append(
             "选品要求：请紧扣用户核心活动、目的地（如境外电源制式）、交通与天气自主规划实用穿搭与装备（3–6 项）；"
             "仅在存在明确物理/法规硬门槛时填写 must_specs（如坐飞机充电宝 wh_max=100、随身登机箱 cabin_size_inch_max=20、"
@@ -1107,6 +1183,12 @@ async def _shop_with_unified_selection(
             "min_temp_c": facts.min_temp_c,
             "budget": remaining,
             "owned_items": owned_names,
+            "spending_tier": {
+                "tier": tier.tier,
+                "label": tier.label,
+                "price_quantile": [tier.price_quantile_low, tier.price_quantile_high],
+                "min_rating": tier.min_rating,
+            },
         }
 
         async def _on_progress(msg: str) -> None:
@@ -1336,20 +1418,59 @@ async def verify_node(state: TripGearState, runtime: Runtime[TurnContext]) -> Di
         for issue in issues
     )
     if budget_blocked:
-        candidates = repair_candidates(
-            items,
-            state.get("products") or {},
-            find_alternatives=find_alternatives,
-            facts=facts,
-            itinerary=itinerary,
+        from app.travel_planner.arbiter import ACTION_EXPERIENCE_COST
+        from app.travel_planner.commerce_bridge import propose_commerce_concessions
+        from app.travel_planner.concessions import propose_travel_concessions
+
+        travel_actions = propose_travel_concessions(
+            facts,
+            itinerary,
+            gear=items if bool(state.get("with_gear", True)) else None,
+            products=(state.get("products") or {}) if bool(state.get("with_gear", True)) else None,
         )
-        # 能自动执行的才进修复队列；要用户点头的（改住宿）只作为选项摆出来。
+        commerce_actions = (
+            propose_commerce_concessions(
+                items,
+                state.get("products") or {},
+                find_alternatives=find_alternatives,
+                facts=facts,
+                itinerary=itinerary,
+            )
+            if bool(state.get("with_gear", True))
+            else []
+        )
+        candidates = sorted(
+            [*travel_actions, *commerce_actions],
+            key=lambda a: (
+                1 if a.requires_confirm else 0,
+                ACTION_EXPERIENCE_COST.get(a.kind, 0.5),
+                -float(a.saving or 0.0),
+            ),
+        )
+        # 能自动执行的才进修复队列；要用户点头的（改住宿/降酒店/改高铁）只作为选项摆出来。
         repair_options = [
-            action.as_dict() for action in candidates if not action.requires_confirm
+            action.as_dict() for action in candidates if not action.requires_confirm and action.saving > 0
         ]
         confirm_options = [
-            action.as_dict() for action in candidates if action.requires_confirm
+            action.as_dict() for action in candidates if action.requires_confirm and action.saving > 0
         ]
+        if candidates:
+            await _emit_trace_card(
+                runtime,
+                "agent_negotiation",
+                {
+                    "output": (
+                        f"双 Agent 协商候选：Travel {len(travel_actions)} 项 · "
+                        f"Commerce {len(commerce_actions)} 项（自动 {len(repair_options)} / 待确认 {len(confirm_options)}）"
+                    ),
+                    "rows": [
+                        f"[{'Travel' if (a.meta or {}).get('agent') == 'travel' else 'Commerce'}] "
+                        f"{a.reason}（代价 {ACTION_EXPERIENCE_COST.get(a.kind, 0.5):.2f}）"
+                        for a in candidates[:6]
+                    ],
+                },
+                step="verify",
+            )
     else:
         confirm_options = []
     verdict = judge(
@@ -1867,7 +1988,12 @@ def after_plan(state: TripGearState) -> str:
 
 def after_derive(state: TripGearState) -> str:
     # 返回值是分支标签，不是节点名："plan" 在映射里被接到 budget_split。
-    return "clarify" if state.get("status") == "needs_info" else "plan"
+    status = state.get("status")
+    if status == "edited":
+        return "verify"
+    if status == "explored":
+        return "end"
+    return "clarify" if status == "needs_info" else "plan"
 
 
 async def budget_split(state: TripGearState, runtime: Runtime[TurnContext]) -> Dict[str, Any]:
@@ -1885,8 +2011,14 @@ async def budget_split(state: TripGearState, runtime: Runtime[TurnContext]) -> D
         # 不问比例：这个阶段等于没跑过，别播一条"正在拆分"再停在那儿。
         return {"status": "split_skipped"}
 
-    await _progress(state, runtime, "budget_split", "正在按预算拆分行程额度与装备额度")
+    # 默认取消开局强制预算滑块：让 Travel 与 Commerce 先各自一次成型，无冲突直接交付，
+    # 真超预算再由双 Agent 统一代价裁判协商；仅在用户原话明说 gear_budget 或显式开启开关时才拆分。
+    force_slider = os.environ.get("SMARTLIFE_FORCE_BUDGET_SPLIT", "0").strip() == "1"
     chosen = dict(state.get("budget_split") or {})
+    if chosen.get("gear_cap") is None and facts.gear_budget is None and not force_slider:
+        return {"status": "split_skipped"}
+
+    await _progress(state, runtime, "budget_split", "正在按预算拆分行程额度与装备额度")
     if chosen.get("gear_cap") is None:
         if facts.gear_budget is not None:
             chosen = {
@@ -2166,7 +2298,11 @@ def build_trip_gear_plan_graph(checkpointer: Optional[Any] = None, *, with_gear:
     graph.add_node("finalize", finalize, timeout=NODE_TIMEOUTS["finalize"])
     graph.add_edge(START, "derive")
     graph.add_node("budget_split", budget_split, timeout=NODE_TIMEOUTS["budget_split"])
-    graph.add_conditional_edges("derive", after_derive, {"clarify": "clarify", "plan": "budget_split"})
+    graph.add_conditional_edges(
+        "derive",
+        after_derive,
+        {"clarify": "clarify", "plan": "budget_split", "verify": "verify", "end": END},
+    )
     graph.add_conditional_edges(
         "clarify", after_clarify,
         {"clarify": "clarify", "plan": "budget_split", "end": END},

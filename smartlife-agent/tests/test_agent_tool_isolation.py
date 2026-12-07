@@ -41,7 +41,6 @@ def test_agent_registry_plug_in_exposes_only_its_tools():
 
     assert shopping_names == {"search_products", "get_product_reviews", "get_order_status"}
     assert travel_names == {
-        "search_destinations",
         "get_local_activities",
         "get_weather",
         "get_weather_forecast",
@@ -56,13 +55,13 @@ def test_agent_registry_plug_in_exposes_only_its_tools():
 
 def test_agent_registry_rejects_foreign_tools_at_registration():
     shopping_tool = ShoppingToolProvider().get_tool_by_name("search_products")
-    travel_tool = TravelToolProvider().get_tool_by_name("search_destinations")
+    travel_tool = TravelToolProvider().get_tool_by_name("get_local_activities")
 
     validate_agent_tools("shopping", [shopping_tool])
     try:
         validate_agent_tools("shopping", [shopping_tool, travel_tool])
     except ToolAuthorizationError as exc:
-        assert "search_destinations" in str(exc)
+        assert "get_local_activities" in str(exc)
     else:
         raise AssertionError("跨 Agent 工具没有被拒绝")
 
